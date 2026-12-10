@@ -16,13 +16,14 @@ Doors, lights, vent, gates     obj_doors, obj_buttons_*       ██████
 Power, use, drain              obj_power                      ██████████ 100%
 Hours and 6 AM                 obj_hours, obj_6am             █████████░  90%
 Power-out and scare chain      obj_powerout, obj_jumpscare    █████████░  90%
-Foxy, Mangle, Golden, Spring   obj_foxy, obj_mangle, ...      ░░░░░░░░░░   0%
+Foxy                          obj_foxy, obj_doors            ██████████ 100%
+Mangle, Golden, Spring        obj_mangle, obj_goldenfreddy   ░░░░░░░░░░   0%
 Cameras and map                obj_camera, obj_mapcamera*     ░░░░░░░░░░   0%
 Sound                          snd_* (32 files)               ░░░░░░░░░░   0%
 Menus, nights, game over       rm_menu, obj_gameover*         ░░░░░░░░░░   0%
 ----------------------------  -----------------------------  ---------------------
-Animatronics                  6 objects                      ███░░░░░░░  33%
-All game objects              86 objects                     ██░░░░░░░░  16%
+Animatronics                  6 objects                      █████░░░░░  50%
+All game objects              86 objects                     ██░░░░░░░░  17%
 ```
 
 Missing from the 90% rows: the black fade of `obj_6am` (`alpha += 0.02`) and
@@ -32,9 +33,9 @@ frames when blending was on.
 Objects that run: `obj_controller` (hours and light draw), `obj_slidingmovement`,
 `obj_doors`, `obj_buttons_doors`, `obj_buttons_light`, `obj_button_vent`,
 `obj_door_vent`, `obj_power`, `obj_hours`, `obj_powerout`, `obj_6am`,
-`obj_jumpscare`, `obj_bonnie`, `obj_chica`. That is 14 of 86. Many of the 86 are
-per-night copies (`obj_controller2` to `5`, `obj_6am2` to `5`), so the real share
-of play logic is higher than 16%.
+`obj_jumpscare`, `obj_bonnie`, `obj_chica`, `obj_foxy`. That is 15 of 86. Many of
+the 86 are per-night copies (`obj_controller2` to `5`, `obj_6am2` to `5`), so the
+real share of play logic is higher than 17%.
 
 ## Day 2, 2026-12-10
 
@@ -168,8 +169,30 @@ The scare length comes from the sprite frame count. Tests: 11 (door open ->
 jumpscare), 12 (door closes while Chica waits -> it leaves), 13 (hold a Chica
 scare frame).
 
-Not done yet: Foxy, Mangle, Golden Freddy, Spring Bonnie, the camera system and
-`obj_camera` logic.
+From `obj_foxy` (Pirate Cove, left door):
+
+- Create: `mybacktimer = 5 + random(20)`, `mymovetime = 435 + random(680)`,
+  `movetime = 545 + random(1050)`, `myroom = 0`, `alarm[0] = 150` (door knock).
+- Step: 0 -> 1 -> 2 -> 3 (west hall). At 2 the next wait becomes
+  `200 + random(400)`. At 3 it jumpscares at once if `global.leftdoor = 0`, then
+  goes to 4. At 4 a closed door makes it wait `backtimer` (5 to 25 steps) and go
+  back to 0, with `global.foxyalreadyran = 0`.
+- `obj_doors` dir 0: while the left door is closing or closed it sets
+  `obj_foxy.goingback = (myroom = 4)`. When the door finishes opening and
+  `goingback = 1`, it creates the Foxy jumpscare.
+- `obj_foxyrunning` sets `obj_foxy.movetime = 150` when the player sees it on the
+  west hall camera. That needs the camera system, so it is not wired yet.
+
+Runtime: `g_foxy`, `g_left_door_opening`, role 21 for `spr_jumpscare_foxy`.
+The scare starts either from room 3 with the door open, or when the player opens
+it while Foxy waits at room 4. Tests: 14 (closed door -> leaves), 15 (door opens
+-> scare), 16 (hold a Foxy scare frame), 17 (room 3 with the door open -> scare).
+
+One fix: the Create calls now run before the test block, so tests set exact
+timers instead of overwriting them.
+
+Not done yet: Mangle, Golden Freddy, Spring Bonnie, `obj_foxyrunning` (needs
+cameras), the camera system and `obj_camera` logic.
 
 ### Power out and 6 AM
 

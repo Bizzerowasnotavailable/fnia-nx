@@ -22,13 +22,14 @@ Doors, lights, vent, gates     obj_doors, obj_buttons_*       ██████
 Power, use, drain              obj_power                      ██████████ 100%
 Hours and 6 AM                 obj_hours, obj_6am             █████████░  90%
 Power-out and scare chain      obj_powerout, obj_jumpscare    █████████░  90%
-Foxy, Mangle, Golden, Spring   obj_foxy, obj_mangle, ...      ░░░░░░░░░░   0%
+Foxy                          obj_foxy, obj_doors            ██████████ 100%
+Mangle, Golden, Spring        obj_mangle, obj_goldenfreddy   ░░░░░░░░░░   0%
 Cameras and map                obj_camera, obj_mapcamera*     ░░░░░░░░░░   0%
 Sound                          snd_* (32 files)               ░░░░░░░░░░   0%
 Menus, nights, game over       rm_menu, obj_gameover*         ░░░░░░░░░░   0%
 ----------------------------  -----------------------------  ---------------------
-Animatronics                  6 objects                      ███░░░░░░░  33%
-All game objects              86 objects                     ██░░░░░░░░  16%
+Animatronics                  6 objects                      █████░░░░░  50%
+All game objects              86 objects                     ██░░░░░░░░  17%
 ```
 
 What is left in the 90% rows:
@@ -36,12 +37,12 @@ What is left in the 90% rows:
 - 6 AM: the black fade (`alpha += 0.02`) needs alpha blending, which Eden broke.
 - Power-out: the jumpscare and the static play, but the office does not fade.
 
-Object count: 14 of 86 objects are reimplemented (`obj_controller`,
+Object count: 15 of 86 objects are reimplemented (`obj_controller`,
 `obj_slidingmovement`, `obj_doors`, `obj_buttons_doors`, `obj_buttons_light`,
 `obj_button_vent`, `obj_door_vent`, `obj_power`, `obj_hours`, `obj_powerout`,
-`obj_6am`, `obj_jumpscare`, `obj_bonnie`, `obj_chica`). Several of the 86 are
-copies for other nights (`obj_controller2` to `5`, `obj_6am2` to `5`), so the
-real share of play logic is higher than 16%.
+`obj_6am`, `obj_jumpscare`, `obj_bonnie`, `obj_chica`, `obj_foxy`). Several of
+the 86 are copies for other nights (`obj_controller2` to `5`, `obj_6am2` to
+`5`), so the real share of play logic is higher than 17%.
 
 `tools/extract` reads the game exe and writes every asset out:
 sprites as PNG, sounds as WAV, objects, rooms, code and settings as JSON.

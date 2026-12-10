@@ -201,6 +201,11 @@ def main(argv):
     if chica_first is not None:
         instances.append([chica_first, chica_frames, 0, 0, -100, 20 << 1, 0, 0])
 
+    # obj_foxy and obj_doors: spr_jumpscare_foxy.
+    foxy_first, foxy_frames = sprite_first('spr_jumpscare_foxy')
+    if foxy_first is not None:
+        instances.append([foxy_first, foxy_frames, 0, 0, -100, 21 << 1, 0, 0])
+
     # obj_jumpscare ends with sprite_index = spr_interrupted (6 frames).
     intr_first, intr_frames = sprite_first('spr_interrupted')
     if intr_first is not None:

@@ -158,7 +158,11 @@ namespace
   bool g_right_can_open = false;
   bool g_right_light_broken = false;
 
-  unsigned g_scare_role = 17;  // 17 freddy (power out), 19 bonnie, 20 chica
+  // obj_foxy: Pirate Cove phase 0..2, west hall 3, office door 4.
+  Bonnie g_foxy;
+  bool g_left_door_opening = false;  // set when the player opens the left door
+
+  unsigned g_scare_role = 17;  // 17 freddy (power out), 19 bonnie, 20 chica, 21 foxy
   unsigned g_scare_frames = 9;
 
   // obj_bonnie Create timers.
@@ -200,6 +204,66 @@ namespace
     g_state_timer = 0;
     g_jump_frame = 0;
     nx_logf("gfx: jumpscare %u", role);
+  }
+
+  // obj_foxy Create timers.
+  void foxy_create()
+  {
+    g_foxy.mybacktimer = 5 + (rand() % 20);
+    g_foxy.backtimer = g_foxy.mybacktimer;
+    g_foxy.mymovetime = 435 + (rand() % 680);
+    g_foxy.movetime = 545 + (rand() % 1050);
+  }
+
+  // obj_foxy Step: Pirate Cove 0 -> 1 -> 2 -> west hall 3 -> door 4. At 3 it
+  // jumpscares at once if the left door is open. At 4 a closed door makes it go
+  // back after a very short wait; opening the door there starts the scare.
+  void step_foxy(void)
+  {
+    if (!g_foxy.active)
+      return;
+    if (g_left_door_closed && g_foxy.room == 4)
+      g_foxy.goingback = true;
+    if (g_foxy.goingback)
+      --g_foxy.backtimer;
+    else
+      --g_foxy.movetime;
+
+    if (g_foxy.movetime < 0)
+    {
+      if (g_foxy.room == 2)
+        g_foxy.movetime = 200 + (rand() % 400);
+      else
+        g_foxy.movetime = g_foxy.mymovetime;
+      switch (g_foxy.room)
+      {
+        case 0: g_foxy.room = 1; break;
+        case 1: g_foxy.room = 2; break;
+        case 2: g_foxy.room = 3; break;
+        case 3:
+          g_foxy.room = 4;
+          if (!g_left_door_closed)
+          {
+            g_foxy.active = false;
+            start_jumpscare(21);  // spr_jumpscare_foxy
+            return;
+          }
+          break;
+      }
+      nx_logf("gfx: foxy room %d", g_foxy.room);
+    }
+
+    if (g_foxy.backtimer < 0)
+    {
+      g_foxy.backtimer = g_foxy.mybacktimer;
+      if (g_foxy.room == 4)
+      {
+        g_foxy.movetime = g_foxy.mymovetime;
+        g_foxy.room = 0;
+        g_foxy.goingback = false;
+        nx_log("gfx: foxy leaves");
+      }
+    }
   }
 
   // obj_chica Step: fixed path to the right door.
@@ -545,7 +609,7 @@ extern "C" int nx_gfx_init(NxPack* pack)
   // jumpscare and ending fill the view: 512x360 in the game.
   auto is_hud = [](unsigned role) {
     return role == 11 || role == 12 || role == 13 || role == 15 || role == 16 || role == 17 ||
-           role == 18 || role == 19 || role == 20;
+           role == 18 || role == 19 || role == 20 || role == 21;
   };
 
   // Room sprites scroll with the view: one set of lists per camera step.
@@ -591,7 +655,7 @@ extern "C" int nx_gfx_init(NxPack* pack)
       float dy = off_y + (inst.y - static_cast<int>(img.origin_y)) * scale;
       float dw = img.width * scale;
       float dh = img.height * scale;
-      if (g_role[i] == 17 || g_role[i] == 18 || g_role[i] == 19 || g_role[i] == 20)
+      if (g_role[i] == 17 || g_role[i] == 18 || g_role[i] == 19 || g_role[i] == 20 || g_role[i] == 21)
       {
         // obj_jumpscare and obj_6am draw at the view origin; the art fills
         // the 512x360 view.
@@ -639,6 +703,11 @@ extern "C" int nx_gfx_init(NxPack* pack)
         }
       g_digit_lists[slot][d] = g_cmdbuf.finishList();
     }
+
+  // Create events first, so the test builds can override the timers.
+  bonnie_create();
+  chica_create();
+  foxy_create();
 
 #ifdef FNIA_AUTO_TEST
   nx_logf("gfx: auto test %d", FNIA_AUTO_TEST);
@@ -699,10 +768,49 @@ extern "C" int nx_gfx_init(NxPack* pack)
   g_scare_role = 20;
   g_state = ST_JUMPSCARE;
   g_jump_frame = 4;
+#elif FNIA_AUTO_TEST == 14
+  // test: Foxy waits behind the closed left door, then leaves
+  g_foxy.room = 4;
+  g_foxy.movetime = 300;
+  g_foxy.mymovetime = 300;
+  g_foxy.mybacktimer = 90;
+  g_foxy.backtimer = 90;
+  g_left_door_closed = true;
+  g_left_can_close = false;
+  g_left_can_open = true;
+  for (unsigned i = 0; i < g_instance_count; ++i)
+    if (g_role[i] == 1)
+    {
+      g_door_target[i] = 8.0f;
+      g_door_pos[i] = 8.0f;
+    }
+#elif FNIA_AUTO_TEST == 15
+  // test: Foxy behind the closed door; the door opens after 30 steps -> scare
+  g_foxy.room = 4;
+  g_foxy.movetime = 300;
+  g_foxy.mymovetime = 300;
+  g_foxy.mybacktimer = 300;
+  g_foxy.backtimer = 300;
+  g_left_door_closed = true;
+  g_left_can_close = false;
+  g_left_can_open = true;
+  for (unsigned i = 0; i < g_instance_count; ++i)
+    if (g_role[i] == 1)
+    {
+      g_door_target[i] = 8.0f;
+      g_door_pos[i] = 8.0f;
+    }
+#elif FNIA_AUTO_TEST == 16
+  // test: hold a Foxy jumpscare frame
+  g_scare_role = 21;
+  g_state = ST_JUMPSCARE;
+  g_jump_frame = 4;
+#elif FNIA_AUTO_TEST == 17
+  // test: Foxy in the west hall with the left door open -> scare next tick
+  g_foxy.room = 3;
+  g_foxy.movetime = 60;
+  g_foxy.mymovetime = 60;
 #endif
-
-  bonnie_create();
-  chica_create();
 
   nx_log("gfx: init ok");
   return 0;
@@ -818,7 +926,10 @@ extern "C" void nx_gfx_frame(void)
           if (g_left_door_closed)
             g_left_can_close = false;
           else
+          {
             g_left_can_open = false;
+            g_left_door_opening = true;  // obj_doors checks Foxy here
+          }
         }
         else if (role == 2)
         {
@@ -865,7 +976,20 @@ extern "C" void nx_gfx_frame(void)
         if (role == 1)
         {
           if (g_door_pos[i] <= 0.0f)
+          {
             g_left_can_close = true;
+            // obj_doors: a fully opened left door scares you if Foxy waited
+            // behind it.
+            if (g_left_door_opening)
+            {
+              g_left_door_opening = false;
+              if (g_foxy.goingback && g_foxy.room == 4)
+              {
+                g_foxy.active = false;
+                start_jumpscare(21);
+              }
+            }
+          }
           if (g_door_pos[i] >= 8.0f)
             g_left_can_open = true;
         }
@@ -890,7 +1014,7 @@ extern "C" void nx_gfx_frame(void)
       }
       if (role == 16)
         continue;
-      if (role == 17 || role == 19 || role == 20)
+      if (role == 17 || role == 19 || role == 20 || role == 21)
       {
         g_instance_frame_idx[i] = g_jump_frame < g_instance_frames[i] ? g_jump_frame : 0;
         continue;
@@ -1049,7 +1173,7 @@ extern "C" void nx_gfx_frame(void)
     {
       ++g_state_timer;
       g_jump_frame = g_state_timer / 2;
-#if FNIA_AUTO_TEST == 6 || FNIA_AUTO_TEST == 9 || FNIA_AUTO_TEST == 13
+#if FNIA_AUTO_TEST == 6 || FNIA_AUTO_TEST == 9 || FNIA_AUTO_TEST == 13 || FNIA_AUTO_TEST == 16
       g_jump_frame = FNIA_AUTO_TEST == 6 ? 8 : 4;  // test: hold a jumpscare frame
 #else
       if (g_jump_frame >= g_scare_frames)
@@ -1091,6 +1215,22 @@ extern "C" void nx_gfx_frame(void)
       }
     }
 #endif
+#if FNIA_AUTO_TEST == 15
+    // test: the player opens the left door 30 steps in
+    {
+      static unsigned t15 = 0;
+      if (++t15 == 30)
+      {
+        g_left_door_closed = false;
+        g_left_can_open = false;
+        g_left_door_opening = true;
+        for (unsigned i = 0; i < g_instance_count; ++i)
+          if (g_role[i] == 1)
+            g_door_target[i] = 0.0f;
+        nx_log("gfx: test door opened");
+      }
+    }
+#endif
 #if FNIA_AUTO_TEST == 12
     // test: the player closes the right door 30 steps in
     {
@@ -1115,6 +1255,7 @@ extern "C" void nx_gfx_frame(void)
           left_pos = g_door_pos[i];
       step_bonnie(left_pos);
       step_chica();
+      step_foxy();
     }
   }
 
@@ -1125,7 +1266,7 @@ extern "C" void nx_gfx_frame(void)
   {
     const unsigned role = g_role[i];
     if (role == 11 || role == 12 || role == 13 || role == 15 || role == 16 || role == 17 || role == 18 ||
-        role == 19 || role == 20)
+        role == 19 || role == 20 || role == 21)
       continue;  // HUD pass below
     if ((role == 5 && !g_light[0]) || (role == 6 && !g_light[1]))
       continue;
@@ -1151,12 +1292,14 @@ extern "C" void nx_gfx_frame(void)
       continue;
     if (role == 20 && (g_state != ST_JUMPSCARE || g_scare_role != 20))
       continue;
+    if (role == 21 && (g_state != ST_JUMPSCARE || g_scare_role != 21))
+      continue;
     if (role == 18 && g_state != ST_INTERRUPTED)
       continue;
     if ((role == 11 || role == 12 || role == 13) && g_state != ST_PLAY)
       continue;
     if (!(role == 11 || role == 12 || role == 13 || role == 15 || role == 16 || role == 17 || role == 18 ||
-          role == 19 || role == 20))
+          role == 19 || role == 20 || role == 21))
       continue;
     g_queue.submitCommands(g_instance_lists[i][g_instance_frame_idx[i]]);
   }
