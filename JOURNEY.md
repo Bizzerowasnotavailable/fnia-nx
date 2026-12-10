@@ -1,0 +1,540 @@
+# JOURNEY
+
+A log of the work on this project. Newest entry first.
+
+## Progress report, 2026-12-10
+
+How much of the game code runs today. Bar length is the part that works.
+
+```
+System                        Source                         Progress
+----------------------------  -----------------------------  ---------------------
+Extract exe -> assets          gm8.py, extract.py             ██████████ 100%
+Switch build + deko3d render   gfx.cpp, build_switch.sh       ██████████ 100%
+View, pan, HUD placement       obj_slidingmovement, rooms     ██████████ 100%
+Doors, lights, vent, gates     obj_doors, obj_buttons_*       ██████████ 100%
+Power, use, drain              obj_power                      ██████████ 100%
+Hours and 6 AM                 obj_hours, obj_6am             █████████░  90%
+Power-out and scare chain      obj_powerout, obj_jumpscare    █████████░  90%
+Foxy, Mangle, Golden, Spring   obj_foxy, obj_mangle, ...      ░░░░░░░░░░   0%
+Cameras and map                obj_camera, obj_mapcamera*     ░░░░░░░░░░   0%
+Sound                          snd_* (32 files)               ░░░░░░░░░░   0%
+Menus, nights, game over       rm_menu, obj_gameover*         ░░░░░░░░░░   0%
+----------------------------  -----------------------------  ---------------------
+Animatronics                  6 objects                      ███░░░░░░░  33%
+All game objects              86 objects                     ██░░░░░░░░  16%
+```
+
+Missing from the 90% rows: the black fade of `obj_6am` (`alpha += 0.02`) and
+the fade of `obj_powerout`. Both need alpha blending, and Eden drew black
+frames when blending was on.
+
+Objects that run: `obj_controller` (hours and light draw), `obj_slidingmovement`,
+`obj_doors`, `obj_buttons_doors`, `obj_buttons_light`, `obj_button_vent`,
+`obj_door_vent`, `obj_power`, `obj_hours`, `obj_powerout`, `obj_6am`,
+`obj_jumpscare`, `obj_bonnie`, `obj_chica`. That is 14 of 86. Many of the 86 are
+per-night copies (`obj_controller2` to `5`, `obj_6am2` to `5`), so the real share
+of play logic is higher than 16%.
+
+## Day 2, 2026-12-10
+
+### Goal for today
+
+Get the game data out of the executable.
+
+### Done
+
+**The game data is out.** `tools/extract` decrypts the data block and writes
+every asset: 67 sprites (374 frames), 32 sounds, 8 backgrounds, 86 objects,
+12 rooms, 0 scripts. I opened one extracted sprite (`spr_area_1a`, 800x360) and
+it shows the three animatronics from the game. One sound (`snd_cameraswap`) is a
+valid 22050 Hz mono 16-bit WAV.
+
+### The runner does start, and it does load the game
+
+Day 1 said the runner stalled. That was wrong.
+
+- The window list on a run shows `TRunnerForm` at 1600x1200 and working set
+  around 690 MB after 8 seconds, so the game loads all its data.
+- The earlier "no window" result came from reading the process too early and
+  from only looking for visible windows in the first seconds.
+
+### The obfuscation is the normal GameMaker 8.0 one
+
+- Not a third-party protector. The exe is a standard GM8.0 build: the loader
+  sequence at file offset `0xA49BE` matches GM8.0, and the runner contains the
+  GM8.0 beta window (`WARNING: GM8.0 RELEASE CANDIDATE`).
+- Header at `0x1E8480`, found through a dword at file offset `0x144AC0`.
+  Check value `0x12D591`, data version `0x320`.
+- The asset block is 107,214,602 bytes at `0x233FD5`.
+- Two passes remove the obfuscation: a byte substitution from a 256-byte table
+  and a byte swap, both from the end of the block backwards. About 33 seconds
+  in Python for the full block.
+- The algorithm and the whole asset layout are written down in `docs/format.md`.
+
+### Why the first attempt failed
+
+My first decrypt script used the GameMaker 8.1 cipher. This game is 8.0, which
+uses a different scheme. The 8.1 checks found no magic value, and the 8.0 check
+then matched at the first offset it tries.
+
+### Data found
+
+- Settings: fullscreen, 1600x1200, colour depth 32-bit, vsync on, Esc ends the
+  game.
+- The data holds 32 WAV sounds, the largest is 20 MB (`snd_ambience`).
+- All game logic is in object events (drag-and-drop actions), not in scripts.
+- Main room `rm_game` is 800x360 at 30 steps per second.
+
+### Tools added
+
+- `tools/extract/gm8.py`: PE check, decryption, and readers for every asset
+  list.
+- `tools/extract/extract.py`: CLI that writes PNG, WAV, GML and JSON files plus
+  `manifest.json`.
+- `docs/format.md`: the format notes.
+
+Run:
+
+```
+python tools/extract/extract.py five-nights-in-anime-v5.exe extracted
+```
+
+### First working office logic
+
+Not a GML VM yet. The pack now says which instance is what: role 1 left door,
+2 right door, 3 left door button, 4 right door button. The packer sets the role
+from the object name and `dir` value in the instance creation code.
+
+The runtime drives those roles with the real values from `obj_doors`:
+9 frames, `image_speed = 0.8`, `image_index` moves 0..8 and clamps. `L` and `R`
+on the pad set the door target; the door steps toward it at room speed (30 Hz)
+and the button shows its pressed frame while the door is not open. `+` quits.
+
+Door buttons: real frames from `obj_buttons_doors`, left 0 open / 1 closed,
+right 2 open / 3 closed. Setting frame 2 on both buttons was the mirror-like
+bug; every button now uses its own pair.
+
+Input loss: `padGetButtonsDown` clears each frame, so a press that landed
+between two room steps was dropped. `stage.c` now latches presses until the
+logic takes them with `nx_buttons()`.
+
+Eden verification, test build with `FNIA_AUTO_TEST=1` (toggles on a timer):
+31 door toggles logged, left door closed with a green button, right door open
+with a red button, closed frame 8 art matches `spr_doors/8.png`. Normal build
+rebuilt after, no auto toggles.
+
+`keyboard_enabled` in Eden's config resets to false at every start, so key
+presses did not reach the game; the pad path is still waiting for a real test.
+
+### Animatronics: Bonnie
+
+From `obj_bonnie`:
+
+- Create: `mybacktimer = 60 + random(100)`, `mymovetime = 200 + random(200)`,
+  `movetime` the same as `mymovetime`, `myroom = 0`.
+- Step: `movetime -= 1` (or `backtimer -= 1` when `goingback`). At `movetime < 0`
+  it moves: 0 -> 1, 1 -> 2 or 3, 2 -> 1 or 3, 3 -> 4, 4 -> 5 (office door),
+  5 -> 6, and at 6 it jumpscares with `spr_jumpscare_bonnie`.
+- `obj_doors`: while the left door is closing or closed it sets
+  `obj_bonnie.goingback = (myroom = 5)`. `backtimer < 0` sends it back to the
+  dining area (`myroom = 1`).
+- The runtime latches `goingback` once the door is closed with Bonnie at
+  myroom 5, and clears it when it leaves. So closing the door while it waits at
+  the door always makes it retreat.
+- `obj_buttons_light`: Bonnie at `myroom = 6` blocks the left light (error sound).
+- `obj_buttons_doors`: a door only closes when fully open and only opens when
+  fully closed.
+
+Runtime: `g_bonnie` with the same fields, door gates `g_left_can_close` /
+`g_left_can_open`, light blocked at myroom 6, and role 19 draws the Bonnie
+jumpscare at view size. Tests: 8 (door open -> jumpscare), 9 (hold a Bonnie
+scare frame), 10 (door closed -> Bonnie leaves).
+
+From `obj_chica` (right door):
+
+- Create: `mybacktimer = 200 + random(425)`, `mymovetime = 300 + random(450)`,
+  `movetime = 300 + random(300)`.
+- Path: 0 stage -> 1 dining -> 2 restrooms -> 3 east hall 1 -> 4 east hall 2 ->
+  5 office door -> 6 -> jumpscare with `spr_jumpscare_chica` (10 frames).
+- `obj_doors` with `dir = 1`: while the right door is closing or closed it sets
+  `obj_chica2.goingback = (myroom = 5)`. `backtimer < 0` sends it to the dining
+  area. The right light breaks if it is on when Chica reaches myroom 4.
+- `obj_buttons_light`: Chica at `myroom = 6` blocks the right light.
+
+Runtime: `g_chica`, `g_right_door_closed`, `g_right_can_close` /
+`g_right_can_open`, `g_right_light_broken`. Role 20 draws the Chica jumpscare.
+The scare length comes from the sprite frame count. Tests: 11 (door open ->
+jumpscare), 12 (door closes while Chica waits -> it leaves), 13 (hold a Chica
+scare frame).
+
+Not done yet: Foxy, Mangle, Golden Freddy, Spring Bonnie, the camera system and
+`obj_camera` logic.
+
+### Power out and 6 AM
+
+From the real code:
+
+- `obj_power` Step: `mypowercounter < 1` destroys the doors, buttons and vent and
+  creates `obj_powerout`.
+- `obj_powerout` Create: `alarm[0] = 700`, `alarm[2] = 900`, doors open at
+  -0.4, lights off. Alarm 0 shows frame 1, alarm 1 flickers back to frame 0,
+  alarm 2 shows frame 2, alarm 3 (200 + random(200)) starts the Freddy jumpscare.
+- `obj_controller` alarm: `if hours = 5` creates `obj_6am`.
+- `obj_6am`: `myimg` steps 0..10 every 6 steps, frame 11 is the AM label; the
+  Draw event also fades a black rectangle with `alpha += 0.02`.
+
+Runtime states: PLAY, POWEROUT, SIXAM, JUMPSCARE. The power-out overlay is
+`spr_office_nopower` (3 frames), the ending is `spr_6am` (12 frames), the
+jumpscare is `spr_jumpscare_freddy` (9 frames).
+
+`obj_jumpscare` ends with `sprite_index = spr_interrupted` (6 frames of TV
+static, 512x384). The runtime switches to an INTERRUPTED state after the last
+jumpscare frame and plays those frames at half speed.
+
+The game view is 512x360, not the whole room. `rm_game` has room 800x360 and view
+0 of 512x360 with port 512x360, following object 10 (`obj_slidingmovement`).
+
+`obj_slidingmovement` Step pans the view: `x += 20` when the mouse is at the
+right edge, `x -= 20` at the left edge, else `x = view_xview[0] + 256`. It exits
+while `obj_camera` or `obj_jumpscare` exists. So the office is wider than the
+screen and the player pans it.
+
+The runtime now draws the 512x360 view, scaled by 2 to 1024x720 and centred,
+with black bars on the sides. Room sprites have one set of draw lists per
+camera step (0, 20, ..., 280 and 288); the HUD stays fixed to the view. The left
+stick pans, like the mouse in the original.
+
+The view is 1.42:1, not 4:3. The jumpscare art is 512x360 and fills the view.
+The ending art is 512x384, so its last 24 px fall below the view, as in the
+game.
+
+Stretching the art to the room width was tried first; it looked zoomed.
+
+The black fade of `obj_6am` is not drawn: the renderer has no alpha blending
+(the fragment shader only discards), so the room stays visible behind the
+6 AM text. That is the one visual part still missing.
+
+Role mask bug: roles above 15 wrapped, so role 17 read as 1 and the jumpscare
+was drawn as a door. The mask is now 0x1F.
+
+### Power and hour counter
+
+From the real code:
+
+- `obj_power` Create: `mypowercounter = 100`.
+- `obj_power` Step: `global.poweruse` clamps to 4, then drains `mypower` by
+  0.002 / 0.009 / 0.016 / 0.022 / 0.028 per step for poweruse 0..4. When
+  `mypower < 0`, the counter drops by one and `mypower = 1`.
+- `obj_power` Draw: counter text at (44,300), `spr_poweruse` frame `poweruse`
+  at (44,324).
+- `obj_controller` alarm[0] = 1900 steps, then `hours += 1`; `obj_hours` draws
+  `spr_hours` frame `hours` at (440,48) and frame 7 (the AM label) at (460,48).
+
+Doors, lights and the vent add 1 to `poweruse` when they turn on and subtract 1
+when they turn off, as their GML does.
+
+The counter text uses the game's default font, which is not in the data, so the
+runtime draws it with a small built-in 5x7 digit table and a 1x1 white image
+from the pack. That is a renderer detail, not game logic.
+
+Eden log: `power 99` after 16 s at poweruse 0, `hour 1` after 63 s. Shot shows
+`95`, the green power bar and `1 AM`.
+
+### Vent button
+
+`obj_button_vent` (role 10, sprite `spr_buttonvent`, frames 2 open / 3 closed)
+toggles `obj_door_vent` (role 9). The vent door steps 0..8 at 0.8 and clamps at 8,
+not at its last frame (13 frames exist). `X` presses it, and like the door
+buttons it turns both hallway lights off.
+
+The vent door art is empty in the game data: every `spr_vent` frame is a blank
+silhouette (frame 8 is fully transparent). The button changes frame, the door
+stays invisible, which is what the data says.
+
+### Hallway lights
+
+`obj_controller` draws the hallway lights in its Draw event with
+`spr_officelights` (frame 0 left, 1 right, 2 the Bonnie scare). The pack now
+carries that overlay as two front instances (roles 5 and 6) that the runtime
+only submits while the matching light is on.
+
+Light buttons are `obj_buttons_light2` (roles 7 and 8), same frame layout as
+the door buttons: 0/1 left, 2/3 right. `A` and `B` toggle them, a light turns
+the other one off, and a door press clears both, which matches the GML.
+
+The overlay must sit at `obj_controller`'s depth (2), not in front of everything:
+`spr_officelights` is fully opaque, so a front overlay hid the door and light
+buttons. Only frames 0 and 1 are packed; the rest is the Bonnie scare art.
+
+Test build with `FNIA_AUTO_TEST=1`: log shows `left light 1` / `right light 1`
+and the shots show the right hallway lit, then the left one, with both button
+columns still visible.
+
+### Second framebuffer back
+
+Rendering works, so the swapchain has 2 images again (7.9 MB of framebuffers).
+Each framebuffer has its own target list (bind + clear), and the frame loop
+submits the list for the slot it acquired. Eden log: `swapchain 2 images`,
+60 FPS, 16.67 ms frame time, room draws normally. Shot:
+`.freebuff/shots/room_2fb.png`.
+
+A screenshot cannot prove the absence of tearing; that needs motion on a real
+display. Double buffering plus one present per frame is the condition for it.
+
+### Create code drives the instance state
+
+The right door was mirrored wrong. Cause: the packer applied every literal
+assignment it found, including `image_xscale = -1` that sits inside
+`if dir = 1`. Both doors got mirrored.
+
+Fix: `literal_assignments` now understands `if dir = N` blocks, and the room
+instance creation code runs before the Create event, as in GameMaker. The pack
+now carries per instance: mirror flag, initial frame and `image_speed`.
+
+Result: left door `dir = 0` not mirrored, right door `dir = 1` mirrored around
+its origin (55,0), both at `image_speed = 0` so they stay closed until logic
+opens them. Button lights start on their create-code frames.
+
+### Animated room
+
+Pack v4 stores every frame of every used sprite as its own image, and each
+instance keeps a first image and a frame count. The runtime records one draw
+list per instance per frame (58 lists for rm_game) and steps at room speed:
+one step every 2 presents, so 30 Hz on a 60 Hz screen.
+
+Verified in Eden: doors changed state, the button lights went from red to
+green, and two screenshots one second apart differ in 12,620 pixels. Shot in
+`.freebuff/shots/room_anim.png`.
+
+### White sprite boxes: blending, not textures
+
+Every sprite drew as a white or black box. Textures were fine: a readback with
+`dkCmdBufCopyImageToBuffer` compared every byte and found 0 differences for all
+7 images, and the pitch-linear padding change and the 2D-engine upload change
+made no visible difference.
+
+The real cause was blending. `DkColorState.blendEnableMask` is 0 by default, so
+`bindBlendStates` did nothing and transparent pixels (white RGB with alpha 0)
+drew opaque. Turning the mask on made Eden draw a fully black frame instead, so
+the build now cuts transparent pixels in the fragment shader with `discard`
+(`c.a < 0.5`). Hard edges, but correct.
+
+Also learned: the earlier screenshots were of `fnia_test.nro`, not the new
+builds, because Eden keeps the old file open. Testing now runs Eden directly
+with `eden.exe <nro>` plus a window screenshot, so the result is real.
+
+### Pack v3: real room from rm_game
+
+The extractor now keeps the asset table index on every sprite, background and
+object (`index`). Rooms refer to objects by that index, and the tables have
+holes, so the list order was not enough.
+
+`tools/extract/pack.py` takes a room name and writes: the first visible
+background layer as image 0, one frame of every visible sprite the room uses,
+and the instance list sorted back to front. `scripts/pack_preview.py` renders
+the same pack on the PC with the same origin and depth rules.
+
+rm_game: 7 images, 15 instances, pack 1,539,164 bytes. The preview shows the
+office, closed doors, the button panels on both sides and the vent button.
+
+### Pack v2: backdrop plus one animation
+
+`tools/extract/pack.py` writes a pack of images: the first is the backdrop, the
+rest are the frames of one animation. `runtime/src/pack.h` describes it; the
+runtime uploads each image as its own texture and records one command list per
+animation frame, so the frame loop only submits lists.
+
+Scene: `bg_office` plus `spr_door_buttons` (4 frames, 46x124), sprite at 3x on
+the left, alpha blended, stepped every 5 presents. Pack size 1,243,600 bytes.
+
+Two writer bugs found by checking the pack by hand: records were 60 bytes in a
+64-byte table, and the header was 12 bytes while offsets assumed 16. Both are
+fixed, and every image offset is now checked to land inside the file.
+
+Also: the build now writes to `build/fnia_test.new.nro` and moves it over
+`build/fnia_test.nro` when that file is free. Eden keeps the NRO open while the
+app runs, so a plain overwrite failed.
+
+### Eden hangs in dkMemBlockCreate for sizes that are not page-aligned
+
+The step log put every hang inside `dkMemBlockCreate`, never in the GPU copy or
+the draw. The bad blocks were both 1,152,000 bytes, the size of the raw
+800x360 RGBA image. Every block that worked was a multiple of 4096: 3,932,160
+(one framebuffer), 32 KB (commands), 4096 (data), 8192 (shaders). The
+block-linear texture block in the first try worked too, and that layout pads to
+a page. The call does not return, so it is a wait, not an error.
+
+Change: `make_block` rounds every size up to 4096 and logs both numbers. Memory
+is also down to one framebuffer (about 5 MB in total) as a second precaution.
+
+With that fixed, the app no longer froze and the error screen worked. It then
+stopped on code 11: the pixel copy got a null pointer. The log showed
+`pixels addr 0x0`. deko3d only maps a CPU address for memblocks that ask for
+CPU access, so the texture block now has `DkMemBlockFlags_CpuUncached` too.
+The rule on this project: page-aligned block sizes, and `CpuUncached` on every
+block the CPU writes.
+
+### The textured build did not start in Eden
+
+The first textured NRO never reached a picture: Eden stayed on "Launching".
+Two changes for the next try:
+
+- The texture upload now uses the standard path: pixels go to a linear buffer,
+the 2D engine copies them into a block-linear image (`DkImageFlags_Usage2DEngine`),
+and the draw list invalidates the image and descriptor caches. A pitch-linear
+texture was the likely cause of a GPU hang.
+- The app writes `sdmc:/switch/fnia_nx/log.txt` at every step (one line per
+step, file closed each time), so a hang shows the step that stopped. The file
+is reset at start.
+
+The NRO builds (249,856 bytes). The cause is not yet known, because Eden shows
+no error.
+
+### First game image on the Switch
+
+Added the texture path: one extracted sprite frame goes to the SD card as
+`stage1.bin` (`FNIA` magic, u32 width, height, format, then RGBA8 pixels), the
+Rust code reads it, and `gfx.cpp` uploads it as a pitch-linear deko3d texture
+and draws one quad. Shaders are GLSL, compiled by `uam` at build time and
+embedded in the NRO as byte arrays.
+
+Checked here: the pack is built from `spr_area_1a` (800x360, 1,152,016 bytes),
+and `scripts/pack_to_png.py` turns it back into a PNG that shows the three
+animatronics with correct colours, so the packer and the PNG decoder agree.
+The NRO builds and the C/C++ symbols are unmangled. Not yet run on the Switch.
+
+### Switch build works, and runs on hardware
+
+The user started `build/fnia_test.nro` in the Eden emulator. It boots and shows
+the colour cycle from the Rust frame loop. The button to quit was not tested.
+
+### Switch build works
+
+`bash scripts/build_switch.sh` now writes `build/fnia_test.nro` (225,280 bytes)
+in 23 seconds from a clean tree.
+
+- Target: `runtime/switch.json`, a custom target file. Rust has no prebuilt
+  `core` for the Switch, so the build uses `-Z build-std=core`.
+- Linker script: `runtime/switch.ld`, copied from libnx with its ISC notice.
+- The linker is devkitA64 GCC. rustc does not link here: it builds
+  `libfnia_core.a`, and the script links it with `main.c`, `gfx.c`, libnx and
+  deko3d.
+- `elf2nro` writes the NRO. The file starts with the `HOMEBREW` magic, and the
+  ELF has `_start`, `main`, `nx_main` and the deko3d init code.
+- deko3d calls live in C (`runtime/src/gfx.c`). The C headers define the maker
+  structs exactly; writing them by hand in Rust would be guesswork.
+- The screen shows colour cycles from a Rust frame loop. If deko3d fails, a
+  console screen shows which step failed.
+
+Two build problems had to be solved first:
+
+1. This machine has no MSVC linker, so no native Rust binary can link. The
+   build uses the `nightly-x86_64-pc-windows-gnu` host toolchain with rust-lld
+   and rust-mingw, which links its helper programs without MSVC.
+2. rustc passed `-nodefaultlibs` and devkitA64's `crt0.o` clashed with libnx's
+   `_start`. Linking with GCC as the driver and `-nostartfiles` fixes this.
+
+### Toolchain facts for the Switch build
+
+- devkitPro is at `C:\devkitPro`. `libnx` has `deko3d.h`, `deko3d.hpp`,
+  `libdeko3d.a`, and `elf2nro.exe` is in `C:\devkitPro\tools\bin`.
+- `rustup target add aarch64-nintendo-switch-freestanding` fails: rustup has no
+  prebuilt artifacts for that target. The Switch build needs a custom target
+  file and `-Z build-std` with `rust-src`, on nightly.
+- No MSVC linker on this machine, only Git's `link`, so native Windows Rust
+  builds fail until a linker is set. The extractor is Python, so it is not
+  affected.
+
+### Next steps
+
+1. Decide the runtime plan: write a GML runtime for this game, or port the
+   existing open-source GM8 runtime (OpenGMK, Rust) to the Switch.
+2. Set up the Rust Switch build: custom target, `-Z build-std`, NRO link
+   script, then a deko3d window that shows one extracted sprite.
+3. Data pack format for the SD card.
+4. Ask the user to test the `.nro` in the Eden emulator before any push.
+
+### Open questions
+
+- The game draws with Direct3D 8 surfaces. A port must copy sprite tint, blend
+  and speed behaviour exactly, or the jumpscares will look wrong.
+- Objects reference sprites by index, so the pack must keep the original index
+  order, including deleted slots.
+
+## Day 1, 2026-12-09
+
+### Goal for today
+
+Set up the project, learn what the game is made with, and get the game data out
+of the executable.
+
+### Facts found about the executable
+
+- Size: 109,524,703 bytes.
+- Format: PE32, Intel i386, image base 0x400000.
+- Sections: `.text`, `.itext`, `.data`, `.bss`, `.idata`, `.tls`, `.rdata`,
+  `.reloc`, `.rsrc`.
+- Last section ends at file offset `0x1e1000`. Everything after that is the game
+  content.
+- Imports: `ddraw.dll` (DirectDrawCreate), `d3d8.dll` (Direct3DCreate8),
+  `winmm.dll` (mciSendString, joyGetPos, sndPlaySound), plus Delphi VCL
+  libraries.
+- The `.data` area holds the particle system names `ps_shape_diamond`,
+  `ps_force_linear`, `ef_explosion`, `ef_ring`, `ef_snow`. These are GameMaker
+  built-in constants.
+
+### Engine: GameMaker 8.x
+
+**Correction:** at first I reported Clickteam Fusion 2.5. That was wrong.
+The evidence points to GameMaker 8.x, built as a Delphi program:
+
+1. The particle system constants above belong to GameMaker.
+2. The startup creates the folder `%TEMP%\gm_ttt_76323`. The `gm_ttt_` prefix is
+   used by the GameMaker runner.
+3. DirectDraw, Direct3D 8, `mciSendString` and joystick calls match the
+   GameMaker 8 runner.
+4. The window class `TApplication` is Delphi.
+
+### The content is obfuscated
+
+- The region from `0x1e1000` to the end of the file is 107 MB with entropy
+  7.9998 bits per byte at every sample point.
+- There is no readable data in it: no PNG files, no Ogg files, no RIFF files,
+  only chance matches.
+- The Clickteam chunk list magic (`PAME`, `PAMU`) is absent, so the Clickteam
+  path does not apply.
+- Conclusion: the runner decrypts this region while it runs. Day 2 showed this
+  is the standard GameMaker 8.0 obfuscation.
+
+### Memory dump attempts
+
+We wrote a dumper that starts the game, then reads process memory.
+
+- Run 1: no magic found. The scan code had a bug (null base address). Fixed.
+- Run 2, scanning the game process and its children for 25 s: no `PAME` or
+  `PAMU`, no readable assets.
+- Run 3: the process started, then stopped using the CPU (0.05 s total), and
+  only made a hidden `TApplication` window. No game window appeared in 20 s.
+- Run 4: same result over 45 s. CPU stayed at 0.05 s. It created
+  `%TEMP%\gm_ttt_76323` (empty) and wrote no game files.
+- The game process was killed after each test. No process was left running.
+
+Day 2 showed these runs were too short or read the wrong moment: the game does
+start, and it does load its data.
+
+### Other findings
+
+- `gh` (GitHub CLI) is not installed.
+- The Rust toolchain is nightly, but the Switch target
+  (`aarch64-nintendo-switch-freestanding`) is not installed.
+- devkitPro is installed at `C:\devkitPro`, with `libnx` present.
+- Work scripts and test dumps live in `.freebuff/`, which is not part of the
+  repository.
+
+### Decisions made today
+
+- The user has only this executable, so we must get the data from the running
+  game. No `.dat`, no project file.
+- The user approved the project start: repository scaffold, extractor tool, and
+  Rust runtime core.

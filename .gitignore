@@ -1,0 +1,31 @@
+# Game files and build output: never commit these
+*.exe
+*.dll
+*.nro
+*.nso
+*.elf
+*.nacp
+*.dat
+*.win
+*.ogg
+*.wav
+*.mp3
+*.png
+*.bmp
+
+# Local dumps and work area
+.freebuff/
+dump/
+dump2/
+extracted/
+pack/
+
+# extracted game assets, never commit
+extracted/
+build/
+target/
+*.bin
+
+# python
+__pycache__/
+*.pyc

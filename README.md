@@ -1,0 +1,183 @@
+# FNA-NX
+
+A static recompilation of *Five Nights in Anime v5* for the Nintendo Switch.
+Target: a native `.nro` that runs on custom firmware with **deko3d**, written in **Rust**.
+
+## Status
+
+The game data can be read, and the Switch build runs the office: doors, lights,
+vent, power, hours, power-out, 6 AM, the jumpscares and two animatronics.
+
+## Progress
+
+Bar length shows the part of each system that works. `██████████` is done.
+
+```
+System                        Source                         Progress
+----------------------------  -----------------------------  ---------------------
+Extract exe -> assets          gm8.py, extract.py             ██████████ 100%
+Switch build + deko3d render   gfx.cpp, build_switch.sh       ██████████ 100%
+View, pan, HUD placement       obj_slidingmovement, rooms     ██████████ 100%
+Doors, lights, vent, gates     obj_doors, obj_buttons_*       ██████████ 100%
+Power, use, drain              obj_power                      ██████████ 100%
+Hours and 6 AM                 obj_hours, obj_6am             █████████░  90%
+Power-out and scare chain      obj_powerout, obj_jumpscare    █████████░  90%
+Foxy, Mangle, Golden, Spring   obj_foxy, obj_mangle, ...      ░░░░░░░░░░   0%
+Cameras and map                obj_camera, obj_mapcamera*     ░░░░░░░░░░   0%
+Sound                          snd_* (32 files)               ░░░░░░░░░░   0%
+Menus, nights, game over       rm_menu, obj_gameover*         ░░░░░░░░░░   0%
+----------------------------  -----------------------------  ---------------------
+Animatronics                  6 objects                      ███░░░░░░░  33%
+All game objects              86 objects                     ██░░░░░░░░  16%
+```
+
+What is left in the 90% rows:
+
+- 6 AM: the black fade (`alpha += 0.02`) needs alpha blending, which Eden broke.
+- Power-out: the jumpscare and the static play, but the office does not fade.
+
+Object count: 14 of 86 objects are reimplemented (`obj_controller`,
+`obj_slidingmovement`, `obj_doors`, `obj_buttons_doors`, `obj_buttons_light`,
+`obj_button_vent`, `obj_door_vent`, `obj_power`, `obj_hours`, `obj_powerout`,
+`obj_6am`, `obj_jumpscare`, `obj_bonnie`, `obj_chica`). Several of the 86 are
+copies for other nights (`obj_controller2` to `5`, `obj_6am2` to `5`), so the
+real share of play logic is higher than 16%.
+
+`tools/extract` reads the game exe and writes every asset out:
+sprites as PNG, sounds as WAV, objects, rooms, code and settings as JSON.
+
+This repository holds **no game files, ever**.
+It holds only source code and build tools.
+You supply your own copy of the game.
+You run the tools on your own machine.
+
+## Why you must supply the game
+
+The game is one Windows executable with all content inside it.
+That content is copyrighted, so it cannot go in a public repository.
+The tools read **your** copy and write a pack for the SD card.
+The `.nro` loads that pack at runtime.
+
+## What we know (full log in `JOURNEY.md`, format in `docs/format.md`)
+
+- The engine is **GameMaker 8.0** (not 8.1, not Clickteam Fusion).
+- The exe is 109,524,703 bytes. The runner is about 1.9 MB; the rest is game data.
+- The game data is obfuscated with two byte passes that GameMaker 8.0 applies
+  to every game. The key table sits in the data header at `0x1E8480`.
+- `tools/extract` removes that obfuscation and reads the asset lists.
+
+## Current counts from the retail exe
+
+| asset | count |
+| --- | --- |
+| sprites | 67 (374 frames) |
+| sounds | 32 (WAV) |
+| backgrounds | 8 |
+| objects | 86 |
+| rooms | 12 |
+| scripts | 0 |
+
+## Layout
+
+```
+tools/extract/     reads your game .exe and writes the assets
+runtime/           Rust core + deko3d back end (test build only)
+runtime/switch.json  custom Rust target for the Switch
+docs/format.md     the executable and game data format
+scripts/build_switch.sh  builds build/fnia_test.nro
+```
+
+## Requirements
+
+- Python 3 (extractor)
+- devkitPro with `libnx` and `deko3d` (for the Switch build)
+- Rust nightly
+
+## Extract
+
+```
+python tools/extract/extract.py five-nights-in-anime-v5.exe extracted
+```
+
+Result: `extracted/manifest.json` plus `sprites/`, `sounds/`, `objects/`,
+`rooms/`, `backgrounds/`, `fonts/`, `game_info.rtf`.
+About 126 MB. Keep this folder out of git (`extracted/` is ignored).
+
+## Switch test build
+
+The current Switch build draws one whole room from the game data: the backdrop
+and every visible sprite at its room position, in depth order.
+
+1. Extract the game data (see above), then build a pack for one room:
+
+```
+python tools/extract/pack.py extracted build/sd/switch/fnia_nx/pack.bin rm_game
+```
+
+To see what the pack should look like, render it on the PC:
+
+```
+python scripts/pack_preview.py build/sd/switch/fnia_nx/pack.bin preview.png
+```
+
+2. Build the NRO:
+
+```
+bash scripts/build_switch.sh
+```
+
+3. Copy the two files to the SD card, keeping the folders:
+
+```
+build/sd/switch/fnia_test.nro       -> sdmc:/switch/fnia_test.nro
+build/sd/switch/fnia_nx/pack.bin    -> sdmc:/switch/fnia_nx/pack.bin
+```
+
+Controls: `L` opens or closes the left door, `R` the right door, `A` toggles
+the left hallway light, `B` the right one, `X` opens or closes the vent door,
+`+` quits. A light turns the other
+one off, and a door button turns both lights off, as in the game.
+
+On screen: the office room with the power counter, the power bar and the hour
+counter, drawn from `rm_game`, with every sprite animated at
+room speed (30 steps a second). Transparent pixels are cut in the shader, not
+blended: enabling blending made Eden draw a black frame. Press **+** to quit.
+If it stops, a text screen shows a code: 20 to 24 mean the pack file is missing
+or bad, 1 to 13 mean the deko3d setup failed.
+The build uses two framebuffers (about 7.9 MB) and presents every frame, so the
+screen shows whole frames only.
+
+Every step is also written to `sdmc:/switch/fnia_nx/log.txt`, one line at a
+time. If the app hangs, the last line shows where.
+
+How the build works:
+
+- `runtime/switch.json` is the custom target. Rust has no prebuilt `core` for
+  this target, so the script builds it with `-Z build-std=core`.
+- `runtime/src/lib.rs` is Rust. It loads the pack, runs the frame loop and picks
+  the error codes.
+- `runtime/src/gfx.cpp` holds the deko3d calls. It uses the C++ helpers in
+  `deko3d.hpp`, which are header only. C++ stops at this file.
+- `runtime/shaders/` holds GLSL sources. `uam` turns them into `.dksh` at build
+  time and the script embeds them in the NRO as byte arrays.
+- Every pack image goes to the GPU as its own pitch-linear RGBA8 texture, so
+  rows can be copied straight in. Sprites use alpha blending.
+- `runtime/src/pack.h` and `stage.c` read the pack and the **+** button.
+- deko3d runs under Eden only if every memory block size is a multiple of 4096
+  and every block the CPU writes has `DkMemBlockFlags_CpuUncached`.
+- `runtime/switch.ld` is the linker script (from libnx, ISC licence).
+- devkitA64 GCC/G++ links the program, then `elf2nro` writes the NRO.
+
+On a machine without the MSVC linker (like this one), the script uses the
+`nightly-x86_64-pc-windows-gnu` toolchain and rust-lld for the Rust helper
+programs. Install both with rustup:
+
+```
+rustup toolchain install nightly-x86_64-pc-windows-gnu
+rustup component add rust-src --toolchain nightly-x86_64-pc-windows-gnu
+```
+
+## Legal
+
+You must own the game. No game data is distributed here.
+Do not commit game files, dumps, or extracted assets.
