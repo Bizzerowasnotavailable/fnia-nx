@@ -2,6 +2,13 @@
 
 A log of the work on this project. Newest entry first.
 
+## Plan for the next features, 2026-12-11
+
+Wrote `docs/ROADMAP.md`. The order: sound, alpha blending, pack size, the last
+shell objects, a release build, a real hardware check, a batch test runner.
+Sound and blending come first because they are the largest visible gaps and
+many small objects depend on them.
+
 ## Nights 2 to 5, 2026-12-11
 
 The night rooms differ only by their animatronics, so the port now starts a

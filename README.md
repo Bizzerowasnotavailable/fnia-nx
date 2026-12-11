@@ -6,9 +6,12 @@ Target: a native `.nro` that runs on custom firmware with **deko3d**, written in
 ## Status
 
 The game data can be read, and the Switch build runs the real flow: the
-controls screen, the warning, the main menu, the HELP WANTED newspaper, and
-night 1 in the office with doors, lights, vent, power, hours, power-out, 6 AM,
-the jumpscares, the cameras and the map. Foxy, Bonnie and Chica can kill you.
+controls screen, the warning, the main menu, the HELP WANTED newspaper, and all
+five nights in the office with doors, lights, vent, power, hours, power-out,
+6 AM, the jumpscares, the cameras and the map. Bonnie, Chica, Foxy, Mangle,
+Golden Freddy and Spring Bonnie can kill you. Night 5 ends on the demo complete
+screen. Sound is the main system that is still missing; the plan is in
+`docs/ROADMAP.md`.
 
 ## Progress
 
@@ -54,7 +57,8 @@ for other nights
 is higher than 44%.
 
 The details of every object, and the objects that are not in the port yet, are
-in `docs/REVERSE-ENGINEERING.md`.
+in `docs/REVERSE-ENGINEERING.md`. The next features, in order of value, are in
+`docs/ROADMAP.md`.
 
 `tools/extract` reads the game exe and writes every asset out:
 sprites as PNG, sounds as WAV, objects, rooms, code and settings as JSON.

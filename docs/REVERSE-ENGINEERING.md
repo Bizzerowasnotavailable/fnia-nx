@@ -260,8 +260,8 @@ the cursor and A for it.
   not shown yet.
 - No sound yet. 32 WAV files are extracted and ready. The menu music and the
   phone calls are silent in the port.
-- Night 1 only. The disclaimer, warning, menu, newspaper and game over screens
-  work, but the NIGHT 2..5 buttons only log a message: `rm_game2`..`5` and
-  their controller objects are not in the port yet. The ending is not either.
+- All five nights run. The disclaimer, warning, menu, newspaper, game over and
+  ending screens work, and the NIGHT 2..5 buttons start their night. The phone
+  calls, the menu music and the menu noise overlay are not in the port yet.
 - `obj_menustatic` is a 12% noise overlay. The port has no blending, so the
   menu shows without the noise.
