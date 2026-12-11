@@ -138,18 +138,20 @@ def main(argv):
     # is the lit left hallway, frame 1 the lit right hallway.
     overlay = next((s for s in sprites.values() if s['name'] == 'spr_officelights'), None)
     overlay_first = None
-    if overlay is not None and len(overlay['frames']) >= 2:
+    if overlay is not None and len(overlay['frames']) >= 6:
         overlay_first = len(images)
-        # Only the two hallway frames; the others are the Bonnie scare art.
-        for frame in overlay['frames'][:2]:
+        # Frames 0/1 are the lit hallways; 2/3/4 are Bonnie, Chica and Mangle at
+        # the door (obj_controller Draw). Frame 5 (both) is unreachable in the
+        # game because Chica is checked first.
+        for frame in overlay['frames'][:6]:
             images.append((overlay['name'], frame['file'], frame['width'], frame['height'],
                            overlay['origin_x'], overlay['origin_y']))
-        # Roles 5 and 6: same depth as obj_controller, which draws them, so the
-        # door and light buttons (depth -1) stay in front.
+        # Roles 5, 6 and 88..90: same depth as obj_controller, which draws them,
+        # so the door and light buttons (depth -1) stay in front.
         controller_depth = next((o['depth'] for o in objects.values()
                                  if o['name'] == 'obj_controller'), 2)
-        for role, frame in ((5, 0), (6, 1)):
-            instances.append([overlay_first, 2, 0, 0, controller_depth, role << 1, frame, 0])
+        for role, frame in ((5, 0), (6, 1), (88, 2), (89, 3), (90, 4)):
+            instances.append([overlay_first, 6, 0, 0, controller_depth, role << 1, frame, 0])
 
     # HUD sprites from the Draw events of obj_power and obj_hours.
     def sprite_first(name):
@@ -295,6 +297,16 @@ def main(argv):
         if first is not None:
             instances.append([first, frames, x, y, -300, role << 1, 0, 0])
 
+    # rm_comeplete: the demo complete screen (obj_6am5 alarm[3] -> room 9).
+    screen_bg(87, 'bg_democomeplete')
+
+    # Jumpscares of nights 3..5: obj_mangle, obj_goldenfreddy, obj_springbonnie.
+    for role, name in ((92, 'spr_jumpscare_mangle'), (93, 'spr_jumpscare_goldenfreddy'),
+                       (94, 'spr_jumpscare_springbonnie')):
+        first, frames = sprite_first(name)
+        if first is not None:
+            instances.append([first, frames, 0, 0, -100, role << 1, 0, 0])
+
     # obj_jumpscare ends with sprite_index = spr_interrupted (6 frames).
     intr_first, intr_frames = sprite_first('spr_interrupted')
     if intr_first is not None:
@@ -305,7 +317,7 @@ def main(argv):
     images.append(('white', None, 1, 1, 0, 0))
     images.append(('black', None, 1, 1, 0, 0))
 
-    if len(images) > 224:
+    if len(images) > 320:
         raise SystemExit(f'too many images: {len(images)}')
 
     # GameMaker draws the highest depth first.

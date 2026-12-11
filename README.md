@@ -26,12 +26,12 @@ Hours and 6 AM                 obj_hours, obj_6am             ██████
 Power-out and scare chain      obj_powerout, obj_jumpscare    █████████░  90%
 Foxy                          obj_foxy, obj_doors            ██████████ 100%
 Cameras and map                obj_camera, obj_mapcamera*     █████████░  90%
-Mangle, Golden, Spring        obj_mangle, obj_goldenfreddy   ░░░░░░░░░░   0%
+Mangle, Golden, Spring        obj_mangle, obj_goldenfreddy   ██████████ 100%
 Sound                          snd_* (32 files)               ░░░░░░░░░░   0%
-Menus, nights, game over       rm_menu, obj_gameover*         ███░░░░░░░  30%
+Menus, nights, game over       rm_menu, obj_gameover*         ██████░░░░  60%
 ----------------------------  -----------------------------  ---------------------
-Animatronics                  6 objects                      █████░░░░░  50%
-All game objects              86 objects                     ████░░░░░░  44%
+Animatronics                  6 objects                      ██████████ 100%
+All game objects              86 objects                     ██████░░░░  63%
 ```
 
 What is left in the 90% rows:
@@ -39,14 +39,16 @@ What is left in the 90% rows:
 - 6 AM: the black fade (`alpha += 0.02`) needs alpha blending, which Eden broke.
 - Power-out: the jumpscare and the static play, but the office does not fade.
 
-Object count: 38 of 86 objects are reimplemented (`obj_controller`,
+Object count: 54 of 86 objects are reimplemented (`obj_controller`,
 `obj_slidingmovement`, `obj_doors`, `obj_buttons_doors`, `obj_buttons_light`,
 `obj_button_vent`, `obj_door_vent`, `obj_power`, `obj_hours`, `obj_powerout`,
 `obj_6am`, `obj_jumpscare`, `obj_bonnie2`, `obj_chica2`, `obj_foxy`,
 `obj_camera`, `obj_cameraglitch`, `obj_foxyrunning` and the 13
 `obj_mapcamera*` buttons, plus the shell objects `obj_towarning`,
 `obj_gotomenubutton`, `obj_newgame`, `obj_newspaperskip`, `obj_skipnewspaper`,
-`obj_skipgameover` and `obj_gameoverfadetomenu`). Several of the 86 are copies
+`obj_skipgameover` and `obj_gameoverfadetomenu`, plus `obj_mangle`,
+`obj_goldenfreddy`, `obj_springbonnie`, `obj_office_goldenfreddy`,
+`obj_controller2`..`5`, `obj_hours2`..`5` and `obj_6am2`..`5`). Several of the 86 are copies
 for other nights
 (`obj_controller2` to `5`, `obj_6am2` to `5`), so the real share of play logic
 is higher than 44%.
@@ -157,9 +159,13 @@ clicks, the same as the mouse in the original. In order: controls screen ->
 warning -> main menu -> NEW GAME (labelled NIGHT 1) -> newspaper -> night 1.
 The paper moves on by itself after 560 steps, or on a click.
 
-Menu buttons: NIGHT 1 starts night 1. NIGHT 2 to 5 only write a log line for
-now, because `rm_game2` to `rm_game5` are not in the port. FULL SCREEN TOGGLE
-has no effect on the Switch.
+Menu buttons: NIGHT 1 starts night 1, NIGHT 2 to 5 start nights 2 to 5. The
+nights differ by their animatronics: night 1 has Bonnie and Chica, night 2 adds
+Foxy, night 3 adds Mangle, night 4 adds Golden Freddy, night 5 adds Spring
+Bonnie. FULL SCREEN TOGGLE has no effect on the Switch.
+
+6 AM: the game saves and restarts, as `obj_6am` does, so it goes back to the
+controls screen. Night 5 goes to the demo complete screen instead.
 
 On screen: the office room with the power counter, the power bar and the hour
 counter, drawn from `rm_game`, with every sprite animated at

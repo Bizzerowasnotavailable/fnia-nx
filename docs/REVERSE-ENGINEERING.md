@@ -46,7 +46,10 @@ It matches the table above and confirms that 10 (the disclaimer) is the start
 room. Id 13 is not present in the exe: `obj_chica` jumps there and the jump
 does nothing.
 
-Night rooms hold these animatronics:
+Night rooms hold these animatronics. `rm_game` has no `obj_foxy`: Foxy starts
+on night 2. The right hallway light shows `spr_officelights` frame 2 for Bonnie
+at the door, frame 3 for Chica and frame 4 for Mangle (Chica is checked first,
+so the "both" frame 5 never shows).
 
 | Room | Controller | Bonnie | Chica | Foxy | Mangle | Golden Freddy | Spring Bonnie |
 | --- | --- | --- | --- | --- | --- | --- | --- |

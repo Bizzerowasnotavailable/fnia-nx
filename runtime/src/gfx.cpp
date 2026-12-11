@@ -34,21 +34,21 @@ namespace
   // The data block holds the image descriptors (32 bytes each), the sampler,
   // then the vertex buffers. 192 images need 6144 bytes of descriptors, so the
   // vertices start at 0x2000 and the block is 16 KB.
-  constexpr unsigned DATA_SIZE = 0x4000;
+  constexpr unsigned DATA_SIZE = 0x6000;
   constexpr unsigned CODE_SIZE = 0x2000;
-  constexpr unsigned VERTEX_OFF = 0x2400;
-  constexpr unsigned FLIP_OFF = 0x2440;
+  constexpr unsigned VERTEX_OFF = 0x4000;
+  constexpr unsigned FLIP_OFF = 0x4040;
   // Camera area images use their own vertex buffer: the UV window moves with
   // obj_camera.offset, so the vertices are rewritten every frame.
-  constexpr unsigned AREA_VERT_OFF = 0x2480;
-  constexpr unsigned CURSOR_VERT_OFF = 0x24C0;
+  constexpr unsigned AREA_VERT_OFF = 0x4080;
+  constexpr unsigned CURSOR_VERT_OFF = 0x40C0;
   // Menu buttons at x = -48 and -16 hang off the view; these quads start at
   // the view edge with matching texture coordinates, so the crop is exact.
-  constexpr unsigned MENU_VERT48_OFF = 0x2500;
-  constexpr unsigned MENU_VERT16_OFF = 0x2540;
-  constexpr unsigned MAX_IMAGES = 224;
+  constexpr unsigned MENU_VERT48_OFF = 0x4100;
+  constexpr unsigned MENU_VERT16_OFF = 0x4140;
+  constexpr unsigned MAX_IMAGES = 320;  // the jumpscares add 95 frames
   constexpr unsigned MAX_INSTANCES = 128;
-  constexpr unsigned MAX_FRAMES = 32;
+  constexpr unsigned MAX_FRAMES = 64;  // spr_jumpscare_springbonnie has 59 frames
   constexpr unsigned PRESENTS_PER_STEP = 2;  // 60 Hz presents, 30 Hz room speed
 
   struct Vertex
@@ -154,6 +154,7 @@ namespace
     int mymovetime = 0;
     int backtimer = 0;
     int mybacktimer = 0;
+    int nextroom = 0;  // mynextroom of obj_mangle
     bool goingback = false;
     bool active = true;
   };
@@ -203,6 +204,16 @@ namespace
   constexpr unsigned R_NEWSBG = 84;      // bg_newspaperintro
   constexpr unsigned R_CONTINUE = 85;    // spr_continue at 336,320
   constexpr unsigned R_DEADBG = 86;      // bg_gameover
+  constexpr unsigned R_ENDING = 87;      // bg_democomeplete
+  // obj_controller Draw: spr_officelights frames 2..4, the animatronic at the
+  // door (Bonnie, Chica, Mangle).
+  constexpr unsigned R_LIGHT_BONNIE = 88;
+  constexpr unsigned R_LIGHT_CHICA = 89;
+  constexpr unsigned R_LIGHT_MANGLE = 90;
+  // Jumpscares of nights 3..5.
+  constexpr unsigned R_SCARE_MANGLE = 92;
+  constexpr unsigned R_SCARE_GOLDEN = 93;
+  constexpr unsigned R_SCARE_SPRING = 94;
 
   struct CamArea
   {
@@ -238,16 +249,18 @@ namespace
   };
   Cam g_mon;
   // The game opens on the disclaimer, then the warning, then the menu.
-  enum Scene { SC_DISCLAIMER, SC_WARNING, SC_MENU, SC_NEWSPAPER, SC_NIGHT, SC_GAMEOVER };
+  enum Scene { SC_DISCLAIMER, SC_WARNING, SC_MENU, SC_NEWSPAPER, SC_NIGHT, SC_GAMEOVER, SC_ENDING };
   Scene g_scene = SC_DISCLAIMER;
   unsigned g_scene_timer = 0;
   float g_cursor_x = 256.0f, g_cursor_y = 180.0f;  // the game's mouse pointer
   unsigned g_intr_left = 0;                        // steps left of the static
 
   unsigned g_foxy_already_ran = 0;  // global.foxyalreadyran
-  int g_mangle_room = 0;            // obj_mangle.myroom (later nights)
+  int g_mangle_room = 0;            // obj_mangle.myroom
   int g_golden_room = 0;            // obj_goldenfreddy.myroom
   int g_spring_room = 0;            // obj_springbonnie.myroom
+  int g_night = 1;                  // 1..5, picked on the menu
+  Bonnie g_mangle, g_golden, g_spring;
 
   DkCmdList g_area_lists[AREA_COUNT][MAX_FRAMES] = {};
   DkCmdList g_foxyrun_lists[MAX_FRAMES] = {};
@@ -309,6 +322,33 @@ namespace
     g_foxy.movetime = 545 + (rand() % 1050);
   }
 
+  // obj_mangle Create.
+  void mangle_create()
+  {
+    g_mangle.mybacktimer = 275 + (rand() % 650);
+    g_mangle.backtimer = g_mangle.mybacktimer;
+    g_mangle.mymovetime = 160 + (rand() % 600);
+    g_mangle.movetime = 630 + (rand() % 900);
+  }
+
+  // obj_goldenfreddy Create.
+  void golden_create()
+  {
+    g_golden.mybacktimer = 25 + (rand() % 40);
+    g_golden.backtimer = g_golden.mybacktimer;
+    g_golden.mymovetime = 50 + (rand() % 2850);
+    g_golden.movetime = 50 + (rand() % 2000);
+  }
+
+  // obj_springbonnie Create.
+  void spring_create()
+  {
+    g_spring.mybacktimer = 5 + (rand() % 5);
+    g_spring.backtimer = g_spring.mybacktimer;
+    g_spring.mymovetime = 95 + (rand() % 425);
+    g_spring.movetime = 50 + (rand() % 180);
+  }
+
   // obj_foxy Step: Pirate Cove 0 -> 1 -> 2 -> west hall 3 -> door 4. At 3 it
   // jumpscares at once if the left door is open. At 4 a closed door makes it go
   // back after a very short wait; opening the door there starts the scare.
@@ -360,6 +400,217 @@ namespace
     }
   }
 
+  void cam_break(unsigned area);
+
+  // obj_mangle Step: Mangle Cove 0..4, office door 5, scare 6. Camera 2d
+  // breaks on every move. A closed right door sends it back to the cove.
+  void step_mangle(void)
+  {
+    if (!g_mangle.active)
+      return;
+    if (g_mangle.goingback)
+      --g_mangle.backtimer;
+    else
+      --g_mangle.movetime;
+
+    if (g_mangle.movetime < 0)
+    {
+      if (g_mangle.room != 4)
+        g_mangle.movetime = g_mangle.mymovetime;
+      else
+        g_mangle.movetime = 35 + (rand() % 75);
+      switch (g_mangle.room)
+      {
+        case 0:
+          if (g_mon.up && g_mon.area == 5)
+            cam_break(5);
+          g_mangle.room = 1;
+          break;
+        case 1:
+          g_mangle.nextroom = (rand() % 2) ? 2 : 0;  // choose(2,0)
+          if (g_mon.up && g_mon.area == 5)
+            cam_break(5);
+          g_mangle.room = g_mangle.nextroom;
+          break;
+        case 2:
+          g_mangle.nextroom = (rand() % 2) ? 3 : 1;  // choose(1,3)
+          if (g_mon.up && g_mon.area == 5)
+            cam_break(5);
+          g_mangle.room = g_mangle.nextroom;
+          break;
+        case 3:
+          if (g_mon.up && g_mon.area == 5)
+            cam_break(5);
+          g_mangle.room = 4;
+          break;
+        case 4:
+          if (g_mon.up && g_mon.area == 5)
+            cam_break(5);
+          g_mangle.room = 5;
+          break;
+        case 5:
+          g_mangle.room = 6;
+          break;
+        case 6:
+          g_mangle.active = false;
+          start_jumpscare(R_SCARE_MANGLE);
+          return;
+      }
+      g_mangle_room = g_mangle.room;
+      nx_logf("gfx: mangle room %d", g_mangle.room);
+    }
+
+    if (g_mangle.backtimer < 0)
+    {
+      g_mangle.backtimer = g_mangle.mybacktimer;
+      g_mangle.room = 5;
+      if (g_mon.up && g_mon.area == 5)
+        cam_break(5);
+      g_mangle.movetime = g_mangle.mymovetime;
+      g_mangle.room = 0;
+      g_mangle_room = 0;
+      nx_log("gfx: mangle leaves");
+    }
+  }
+
+  // obj_goldenfreddy Step: closet 0, eyes open 1, out 2, office 3, scare 4.
+  // Camera 8 breaks on every move.
+  void step_golden(void)
+  {
+    if (!g_golden.active)
+      return;
+    if (g_golden.goingback)
+      --g_golden.backtimer;
+    else
+      --g_golden.movetime;
+
+    if (g_golden.movetime < 0)
+    {
+      if (g_golden.room != 2)
+        g_golden.movetime = g_golden.mymovetime;
+      else
+        g_golden.movetime = 20 + (rand() % 20);
+      switch (g_golden.room)
+      {
+        case 0:
+          if (g_mon.up && g_mon.area == 10)
+            cam_break(10);
+          g_golden.room = 1;
+          break;
+        case 1:
+          if (g_mon.up && g_mon.area == 10)
+            cam_break(10);
+          g_golden.room = 2;
+          break;
+        case 2:
+          if (g_mon.up && g_mon.area == 10)
+            cam_break(10);
+          g_golden.room = 3;
+          break;
+        case 3:
+          g_golden.room = 4;
+          break;
+        case 4:
+          g_golden.active = false;
+          start_jumpscare(R_SCARE_GOLDEN);
+          return;
+      }
+      g_golden_room = g_golden.room;
+      nx_logf("gfx: golden room %d", g_golden.room);
+    }
+
+    if (g_golden.backtimer < 0)
+    {
+      g_golden.backtimer = g_golden.mybacktimer;
+      g_golden.room = 3;
+      if (g_mon.up && g_mon.area == 10)
+        cam_break(10);
+      g_golden.movetime = g_golden.mymovetime;
+      g_golden.room = 0;
+      g_golden_room = 0;
+    }
+  }
+
+  // obj_springbonnie Step: spares and repairs 0..4, vent 5, hugscare 6/7.
+  // Cameras 8, 9 and 10 break on the moves.
+  void step_spring(void)
+  {
+    if (!g_spring.active)
+      return;
+    if (g_spring.goingback)
+      --g_spring.backtimer;
+    else
+      --g_spring.movetime;
+
+    if (g_spring.movetime < 0)
+    {
+      if (g_spring.room != 5)
+        g_spring.movetime = g_spring.mymovetime;
+      else
+        g_spring.movetime = 40 + (rand() % 80);
+      switch (g_spring.room)
+      {
+        case 0:
+          if (g_mon.up && (g_mon.area == 10 || g_mon.area == 11))
+          {
+            cam_break(10);
+            cam_break(11);
+          }
+          g_spring.room = 1;
+          break;
+        case 1:
+          if (g_mon.up && g_mon.area == 11)
+            cam_break(11);
+          g_spring.room = 2;
+          break;
+        case 2:
+          if (g_mon.up && g_mon.area == 11)
+            cam_break(11);
+          g_spring.room = 3;
+          break;
+        case 3:
+          if (g_mon.up && g_mon.area == 11)
+            cam_break(11);
+          g_spring.room = 4;
+          break;
+        case 4:
+          if (g_mon.up && (g_mon.area == 11 || g_mon.area == 12))
+          {
+            cam_break(11);
+            cam_break(12);
+          }
+          g_spring.room = 5;
+          break;
+        case 5:
+          if (g_mon.up && g_mon.area == 12)
+            cam_break(12);
+          g_spring.room = 6;
+          break;
+        case 6:
+          g_spring.room = 7;
+          break;
+        case 7:
+          g_spring.active = false;
+          start_jumpscare(R_SCARE_SPRING);
+          return;
+      }
+      g_spring_room = g_spring.room;
+      nx_logf("gfx: spring room %d", g_spring.room);
+    }
+
+    if (g_spring.backtimer < 0)
+    {
+      g_spring.backtimer = g_spring.mybacktimer;
+      g_spring.room = 6;
+      if (g_mon.up && g_mon.area == 11)
+        cam_break(11);
+      g_spring.movetime = g_spring.mymovetime;
+      g_spring.room = 1;
+      g_spring_room = 1;
+      nx_log("gfx: spring leaves");
+    }
+  }
+
   // obj_mapcamera*: broken = 1 and alarm[0] = 150 when an animatronic moves
   // away from that camera. The area shows static while it is broken.
   void cam_break(unsigned area)
@@ -404,12 +655,20 @@ namespace
     g_mon.glitch = 99.0f;
     g_poweruse -= 1;
     nx_log("gfx: monitor down");
-    if (g_bonnie.room == 6)
-      start_jumpscare(19);
-    else if (g_chica.room == 6)
-      start_jumpscare(20);
+    // obj_camera event_user(0) creates every matching jumpscare, so the last
+    // one created is the one on top. The order here is its reverse.
+    if (g_spring.room == 7)
+      start_jumpscare(R_SCARE_SPRING);
     else if (g_foxy.room == 4)
       start_jumpscare(21);
+    else if (g_golden.room == 4)
+      start_jumpscare(R_SCARE_GOLDEN);
+    else if (g_mangle.room == 6)
+      start_jumpscare(R_SCARE_MANGLE);
+    else if (g_chica.room == 6)
+      start_jumpscare(20);
+    else if (g_bonnie.room == 6)
+      start_jumpscare(19);
   }
 
   // obj_mapcamera* mouse click: pick the area under the cursor and flicker.
@@ -778,9 +1037,18 @@ namespace
     g_bonnie = Bonnie();
     g_chica = Bonnie();
     g_foxy = Bonnie();
+    g_mangle = Bonnie();
+    g_golden = Bonnie();
+    g_spring = Bonnie();
     bonnie_create();
     chica_create();
     foxy_create();
+    mangle_create();
+    golden_create();
+    spring_create();
+    g_mangle_room = 0;
+    g_golden_room = 0;
+    g_spring_room = 0;
     g_mon = Cam();
     for (unsigned i = 0; i < g_instance_count; ++i)
       if (g_role[i] == 1 || g_role[i] == 2 || g_role[i] == 9)
@@ -791,12 +1059,20 @@ namespace
       }
   }
 
-  void start_night()
+  void start_night(int night)
   {
+    g_night = night;
     reset_night();
+    // rm_game has no obj_foxy; rm_game2 adds it, rm_game3 obj_mangle,
+    // rm_game4 obj_goldenfreddy and obj_office_goldenfreddy, rm_game5
+    // obj_springbonnie.
+    g_foxy.active = night >= 2;
+    g_mangle.active = night >= 3;
+    g_golden.active = night >= 4;
+    g_spring.active = night >= 5;
     g_scene = SC_NIGHT;
     g_scene_timer = 0;
-    nx_log("gfx: night 1");
+    nx_logf("gfx: night %d", night);
   }
 
   // Every menu screen is a mouse click in the original. The stick moves the
@@ -850,13 +1126,13 @@ namespace
           nx_log("gfx: newspaper");
         }
         else if (inside(-48, 240, 175, 50))
-          nx_log("gfx: night 2 button, rm_game2 not implemented");
+          start_night(2);  // obj_night2: room 15, rm_game2
         else if (inside(-48, 256, 175, 50))
-          nx_log("gfx: night 3 button, rm_game3 not implemented");
+          start_night(3);  // obj_night3: room 16, rm_game3
         else if (inside(-48, 272, 175, 50))
-          nx_log("gfx: night 4 button, rm_game4 not implemented");
+          start_night(4);  // obj_night4: room 17, rm_game4
         else if (inside(-48, 288, 175, 50))
-          nx_log("gfx: night 5 button, rm_game5 not implemented");
+          start_night(5);  // obj_night5: room 18, rm_game5
         else if (inside(-16, 192, 175, 50))
           nx_log("gfx: fullscreen button, no window on Switch");
         break;
@@ -864,7 +1140,7 @@ namespace
         // obj_newspaperskip alarm[0] = 560, or obj_skipnewspaper click:
         // room 0, rm_game.
         if (g_scene_timer >= 560 || (click && inside(336, 320, 175, 50)))
-          start_night();
+          start_night(1);
         break;
       case SC_GAMEOVER:
         // obj_skipgameover: action_restart_game, back to the start room.
@@ -1110,7 +1386,8 @@ extern "C" int nx_gfx_init(NxPack* pack)
     return (role >= 11 && role <= 21) || role == R_CAM || (role >= R_AREA0 && role <= 39) ||
            (role >= R_BTN0 && role <= R_BTN0 + AREA_COUNT - 1) ||
            (role >= R_LBL0 && role <= R_LBL0 + AREA_COUNT - 1) ||
-           (role >= R_MENUBG && role <= R_DEADBG);
+           (role >= R_MENUBG && role <= R_DEADBG) ||
+           (role >= R_SCARE_MANGLE && role <= R_SCARE_SPRING);
   };
 
   // Room sprites scroll with the view: one set of lists per camera step.
@@ -1262,6 +1539,11 @@ extern "C" int nx_gfx_init(NxPack* pack)
     g_cmdbuf.draw(DkPrimitive_Quads, 4, 1, 0, 0);
     g_cursor_list = g_cmdbuf.finishList();
   }
+
+  // Nights 3..5 only: off until start_night turns them on.
+  g_mangle.active = false;
+  g_golden.active = false;
+  g_spring.active = false;
 
   // Create events first, so the test builds can override the timers.
   bonnie_create();
@@ -1436,6 +1718,42 @@ extern "C" int nx_gfx_init(NxPack* pack)
   g_scene = SC_MENU;
   g_cursor_x = 20;
   g_cursor_y = 240;
+#elif FNIA_AUTO_TEST == 27
+  // test: night 3, Mangle at the right door with the light on
+  g_scene = SC_NIGHT;
+  g_night = 3;
+  g_foxy.active = true;
+  g_mangle.active = true;
+  g_mangle.room = 5;
+  g_mangle_room = 5;
+  g_cam = 288.0f;  // view_xview at the right end
+  g_light[1] = true;
+  g_bonnie.movetime = 999999;
+  g_chica.movetime = 999999;
+  g_foxy.movetime = 999999;
+  g_mangle.movetime = 999999;
+#elif FNIA_AUTO_TEST == 28
+  // test: hold a Golden Freddy jumpscare frame
+  g_scene = SC_NIGHT;
+  g_night = 4;
+  g_scare_role = R_SCARE_GOLDEN;
+  g_state = ST_JUMPSCARE;
+  g_jump_frame = 10;
+#elif FNIA_AUTO_TEST == 29
+  // test: night 5, camera 10 (Vent) with Spring Bonnie inside
+  g_scene = SC_NIGHT;
+  g_night = 5;
+  g_spring.active = true;
+  g_spring.room = 5;
+  g_spring_room = 5;
+  camera_open();
+  g_mon.foreground = true;
+  g_mon.image_index = 10.2f;
+  g_mon.glitch = 99.0f;
+  g_mon.area = 12;
+#elif FNIA_AUTO_TEST == 30
+  // test: the demo complete ending screen
+  g_scene = SC_ENDING;
 #endif
 
   nx_log("gfx: init ok");
@@ -1608,6 +1926,8 @@ extern "C" void nx_gfx_frame(void)
           g_door_target[i] = g_door_target[i] > 0.0f ? 0.0f : closed;
         g_poweruse += g_door_target[i] > 0.0f ? 1 : -1;
         nx_logf("gfx: door %u target %d", role, static_cast<int>(g_door_target[i]));
+        if (role == 9)
+          g_spring.goingback = g_spring.room == 5;  // obj_button_vent
       }
     }
     for (unsigned i = 0; i < g_instance_count; ++i)
@@ -1663,8 +1983,13 @@ extern "C" void nx_gfx_frame(void)
           if (g_door_pos[i] >= 8.0f)
             g_right_can_open = true;
           if (g_right_door_closed)
+          {
             g_chica.goingback = g_chica.room == 5;
+            g_mangle.goingback = g_mangle.room == 5;
+          }
         }
+        else if (role == 9 && g_door_pos[i] >= 8.0f)
+          g_spring.goingback = g_spring.room == 6;  // obj_door_vent
         continue;
       }
       if (role == 14)
@@ -1679,7 +2004,8 @@ extern "C" void nx_gfx_frame(void)
       }
       if (role == 16)
         continue;
-      if (role == 17 || role == 19 || role == 20 || role == 21)
+      if (role == 17 || role == 19 || role == 20 || role == 21 ||
+          role == R_SCARE_MANGLE || role == R_SCARE_GOLDEN || role == R_SCARE_SPRING)
       {
         g_instance_frame_idx[i] = g_jump_frame < g_instance_frames[i] ? g_jump_frame : 0;
         continue;
@@ -1872,6 +2198,24 @@ extern "C" void nx_gfx_frame(void)
       ++g_state_timer;
       if (g_state_timer % 6 == 0 && g_6am_frame < 10)
         ++g_6am_frame;
+      if (g_state_timer >= 300)
+      {
+        // obj_6am alarm[1] = 300: savegame and restart_game, which goes back to
+        // the first room, rm_disclaimer. obj_6am5 alarm[3] goes to room 9, the
+        // demo complete screen.
+        if (g_night >= 5)
+        {
+          g_scene = SC_ENDING;
+          g_scene_timer = 0;
+          nx_log("gfx: ending");
+        }
+        else
+        {
+          g_scene = SC_DISCLAIMER;
+          g_scene_timer = 0;
+          nx_log("gfx: 6am restart");
+        }
+      }
     }
 
 #if FNIA_AUTO_TEST == 10
@@ -1928,6 +2272,9 @@ extern "C" void nx_gfx_frame(void)
       step_bonnie();
       step_chica();
       step_foxy();
+      step_mangle();
+      step_golden();
+      step_spring();
     }
     }
   }
@@ -1978,6 +2325,7 @@ extern "C" void nx_gfx_frame(void)
         case SC_MENU: want = role >= R_MENUBG && role <= R_NIGHT5; break;
         case SC_NEWSPAPER: want = role == R_NEWSBG || role == R_CONTINUE; break;
         case SC_GAMEOVER: want = role == R_DEADBG || role == R_CONTINUE; break;
+        case SC_ENDING: want = role == R_ENDING; break;
         default: break;
       }
       if (!want || g_instance_frames[i] == 0)
@@ -2003,7 +2351,18 @@ extern "C" void nx_gfx_frame(void)
     const unsigned role = g_role[i];
     if ((role >= 11 && role <= 13) || (role >= 15 && role <= 67))
       continue;  // HUD pass below
-    if ((role == 5 && !g_light[0]) || (role == 6 && !g_light[1]))
+    if (role >= R_MENUBG && role <= R_ENDING)
+      continue;  // menu, newspaper, game over and ending art
+    // obj_controller Draw: the lit hallway, or the animatronic at the door.
+    if (role == 5 && (!g_light[0] || g_bonnie.room == 5))
+      continue;
+    if (role == 6 && (!g_light[1] || g_chica.room == 5 || g_mangle.room == 5))
+      continue;
+    if (role == R_LIGHT_BONNIE && (!g_light[0] || g_bonnie.room != 5))
+      continue;
+    if (role == R_LIGHT_CHICA && (!g_light[1] || g_chica.room != 5))
+      continue;
+    if (role == R_LIGHT_MANGLE && (!g_light[1] || g_chica.room == 5 || g_mangle.room != 5))
       continue;
     if (role == 14 && g_state != ST_POWEROUT)
       continue;
@@ -2082,12 +2441,19 @@ extern "C" void nx_gfx_frame(void)
       continue;
     if (role == 21 && (g_state != ST_JUMPSCARE || g_scare_role != 21))
       continue;
+    if (role == R_SCARE_MANGLE && (g_state != ST_JUMPSCARE || g_scare_role != R_SCARE_MANGLE))
+      continue;
+    if (role == R_SCARE_GOLDEN && (g_state != ST_JUMPSCARE || g_scare_role != R_SCARE_GOLDEN))
+      continue;
+    if (role == R_SCARE_SPRING && (g_state != ST_JUMPSCARE || g_scare_role != R_SCARE_SPRING))
+      continue;
     if (role == 18 && g_state != ST_INTERRUPTED)
       continue;
     if ((role == 11 || role == 12 || role == 13) && g_state != ST_PLAY)
       continue;
     if (!(role == 11 || role == 12 || role == 13 || role == 15 || role == 16 || role == 17 || role == 18 ||
-          role == 19 || role == 20 || role == 21))
+          role == 19 || role == 20 || role == 21 || role == R_SCARE_MANGLE ||
+          role == R_SCARE_GOLDEN || role == R_SCARE_SPRING))
       continue;
     g_queue.submitCommands(g_instance_lists[i][g_instance_frame_idx[i]]);
   }

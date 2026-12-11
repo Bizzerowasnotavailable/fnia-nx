@@ -110,7 +110,7 @@ NxPack *nx_pack_open(const char *path, int *error)
   unsigned inst_count = read_u32(data + 12);
   unsigned room_w = read_u32(data + 16);
   unsigned room_h = read_u32(data + 20);
-  if (count == 0 || count > 224 || inst_count > 1024 ||
+  if (count == 0 || count > 320 || inst_count > 1024 ||
       room_w == 0 || room_h == 0 || room_w > 4096 || room_h > 4096)
   {
     free(data);

@@ -2,6 +2,37 @@
 
 A log of the work on this project. Newest entry first.
 
+## Nights 2 to 5, 2026-12-11
+
+The night rooms differ only by their animatronics, so the port now starts a
+night with the right set:
+
+| Night | Room | Adds |
+| --- | --- | --- |
+| 1 | rm_game | Bonnie, Chica |
+| 2 | rm_game2 | Foxy |
+| 3 | rm_game3 | Mangle |
+| 4 | rm_game4 | Golden Freddy, obj_office_goldenfreddy |
+| 5 | rm_game5 | Spring Bonnie |
+
+Night 1 has no `obj_foxy` at all, so Foxy now starts on night 2.
+
+- Mangle follows `obj_mangle`: Mangle Cove 0..4, the office door at 5, the
+  scare at 6. Every move breaks camera 2d. A closed right door sends it back to
+  the cove. Its face is `spr_officelights` frame 4 on the right light.
+- Golden Freddy follows `obj_goldenfreddy`: closet 0, eyes open 1, out 2,
+  office 3, scare 4. Camera 8 breaks on every move.
+- Spring Bonnie follows `obj_springbonnie`: spares and repairs 0..4, the vent
+  5, the hugscare 6/7. Cameras 8, 9 and 10 break on the moves. A closed vent
+  sends it back.
+- `obj_camera` event_user(0) creates every matching jumpscare at once, so the
+  last one created is the one on top. The port uses that order: Spring Bonnie,
+  Foxy, Golden Freddy, Mangle, Chica, Bonnie.
+- 6 AM: `obj_6am` saves and calls `restart_game`, so the game goes back to the
+  controls screen. `obj_6am5` goes to room 9 instead, the demo complete screen.
+- The jumpscares add 95 frames, so the pack limit is now 320 images and the
+  data block is 24 KB. The pack is 194 MB.
+
 ## Menus and the real room flow, 2026-12-11
 
 The room jumps in the exe use a room id, not the room's position in the file.
