@@ -2,6 +2,82 @@
 
 A log of the work on this project. Newest entry first.
 
+## Menus and the real room flow, 2026-12-11
+
+The room jumps in the exe use a room id, not the room's position in the file.
+The room order list `[10, 7, 2, 8, 0, 15, 16, 17, 18, 6, 13, 9]` gives the ids,
+and the real game follows it exactly:
+
+- `rm_disclaimer` (id 10) is the start room: the controls screen.
+- CONTINUE goes to `rm_information` (7), the Rule 34 warning.
+- CONTINUE goes to `rm_menu` (2). NEW GAME is room 8, `rm_newspaperintro`
+  (the HELP WANTED newspaper). It auto-advances after 560 steps or on a click
+  to `rm_game` (0), night 1.
+- NIGHT 2..5 are rooms 15..18 (`rm_game2`..`5`). Night 1's `obj_6am` also
+  goes to room 15.
+- A jumpscare's `alarm[2] = 180` goes to `rm_gameover` (6). Its CONTINUE is
+  `action_restart_game`; after 600 steps `obj_gameoverfadetomenu` fades to the
+  menu.
+
+This matches the original screens. The exe was opened and clicked through to
+confirm: the game starts on the controls screen, and the first menu button
+opens the HELP WANTED newspaper.
+
+The port now has five scenes: disclaimer, warning, menu, newspaper and night.
+The stick moves the game's mouse pointer and A clicks. The menu buttons are
+real: their first 48 pixels hang off the left edge of the 510-wide room, so the
+port crops them the same way. The newspaper auto-advance and the game-over
+timer are wired. The menu noise overlay (`obj_menustatic`, 12% alpha) is skipped
+because the port has no blending.
+
+The extraction wrote every sprite under its name, and sprite names repeat in
+the exe (`spr_newgame` at 61 and 94, `spr_night2` at 79 and 81, ...), so the
+files overwrote each other. Every sprite now has its table index in the folder
+name. The original menu labels the first button NIGHT 1, so the port uses that
+art for `obj_newgame`.
+
+## Reverse engineering, 2026-12-11
+
+The whole data set is now read: every object event, every room and every
+sprite slot. `docs/REVERSE-ENGINEERING.md` lists the findings, and
+`tools/extract/dump_gml.py` writes the decompiled events as plain text for
+reading. The notes found that:
+
+- Night 1 runs `obj_bonnie2` and `obj_chica2`. `obj_bonnie` and `obj_chica` are
+  never placed in a room, so the port now uses the real ones with their real
+  timers and paths.
+- 34 of the 101 sprite slots in the exe are empty: `spr_camera`, `spr_logo`,
+  `spr_power` and the menu art have no data. The game itself draws nothing for
+  them.
+- The monitor is `obj_camera` plus 13 `obj_mapcamera*` buttons. The area images
+  are 800 wide and the 512-wide view shows a moving window of them.
+
+## Cameras
+
+- Down arrow on the controller makes `obj_camera`; `image_index` climbs by 5 a
+  step and the monitor shows at `image_index > 10.2`. Down again pulls it down
+  at 0.5 a step, and a scare when an animatronic waits at a door.
+- The area image pans by itself: `offset` runs from 0 to -180, waits 30, runs to
+  68, waits 30, and repeats. The view samples the 800-wide picture at
+  `u = (184 + offset) / 800`.
+- A camera the animatronics move away from breaks for 150 steps and shows
+  `spr_interrupted` static.
+- The map and its 13 buttons sit at the real positions, `on` shows the selected
+  button, and a click makes `obj_cameraglitch`.
+- The left stick moves a cursor on the map and A clicks it. The original uses
+  the mouse for this.
+- `obj_mapcamera2a` also makes `obj_foxyrunning`: Foxy runs past the camera and
+  its `movetime` drops to 150.
+
+Seen in Eden with test 18: camera 1a fills the view, the 13 map buttons are in
+place, the selected button is lit and the clock draws over the monitor, as the
+real `obj_hours` Draw event does. Test 19 (camera 2a with the lights on) and
+test 20 (a broken camera) are built but not seen yet. `Eden` sometimes shows a
+black window after many restarts; a fresh start fixes it.
+
+`.freebuff/cam_preview.py` composes the same camera view on the CPU, which
+checks the UV window math without the emulator.
+
 ## Progress report, 2026-12-10
 
 How much of the game code runs today. Bar length is the part that works.
@@ -17,13 +93,13 @@ Power, use, drain              obj_power                      ██████
 Hours and 6 AM                 obj_hours, obj_6am             █████████░  90%
 Power-out and scare chain      obj_powerout, obj_jumpscare    █████████░  90%
 Foxy                          obj_foxy, obj_doors            ██████████ 100%
+Cameras and map                obj_camera, obj_mapcamera*     █████████░  90%
 Mangle, Golden, Spring        obj_mangle, obj_goldenfreddy   ░░░░░░░░░░   0%
-Cameras and map                obj_camera, obj_mapcamera*     ░░░░░░░░░░   0%
 Sound                          snd_* (32 files)               ░░░░░░░░░░   0%
 Menus, nights, game over       rm_menu, obj_gameover*         ░░░░░░░░░░   0%
 ----------------------------  -----------------------------  ---------------------
 Animatronics                  6 objects                      █████░░░░░  50%
-All game objects              86 objects                     ██░░░░░░░░  17%
+All game objects              86 objects                     ███░░░░░░░  36%
 ```
 
 Missing from the 90% rows: the black fade of `obj_6am` (`alpha += 0.02`) and
@@ -33,9 +109,10 @@ frames when blending was on.
 Objects that run: `obj_controller` (hours and light draw), `obj_slidingmovement`,
 `obj_doors`, `obj_buttons_doors`, `obj_buttons_light`, `obj_button_vent`,
 `obj_door_vent`, `obj_power`, `obj_hours`, `obj_powerout`, `obj_6am`,
-`obj_jumpscare`, `obj_bonnie`, `obj_chica`, `obj_foxy`. That is 15 of 86. Many of
-the 86 are per-night copies (`obj_controller2` to `5`, `obj_6am2` to `5`), so the
-real share of play logic is higher than 17%.
+`obj_jumpscare`, `obj_bonnie2`, `obj_chica2`, `obj_foxy`, `obj_camera`,
+`obj_cameraglitch`, `obj_foxyrunning` and the 13 `obj_mapcamera*` buttons. That
+is 31 of 86. Many of the 86 are per-night copies (`obj_controller2` to `5`,
+`obj_6am2` to `5`), so the real share of play logic is higher than 36%.
 
 ## Day 2, 2026-12-10
 

@@ -5,8 +5,10 @@ Target: a native `.nro` that runs on custom firmware with **deko3d**, written in
 
 ## Status
 
-The game data can be read, and the Switch build runs the office: doors, lights,
-vent, power, hours, power-out, 6 AM, the jumpscares and two animatronics.
+The game data can be read, and the Switch build runs the real flow: the
+controls screen, the warning, the main menu, the HELP WANTED newspaper, and
+night 1 in the office with doors, lights, vent, power, hours, power-out, 6 AM,
+the jumpscares, the cameras and the map. Foxy, Bonnie and Chica can kill you.
 
 ## Progress
 
@@ -23,13 +25,13 @@ Power, use, drain              obj_power                      ██████
 Hours and 6 AM                 obj_hours, obj_6am             █████████░  90%
 Power-out and scare chain      obj_powerout, obj_jumpscare    █████████░  90%
 Foxy                          obj_foxy, obj_doors            ██████████ 100%
+Cameras and map                obj_camera, obj_mapcamera*     █████████░  90%
 Mangle, Golden, Spring        obj_mangle, obj_goldenfreddy   ░░░░░░░░░░   0%
-Cameras and map                obj_camera, obj_mapcamera*     ░░░░░░░░░░   0%
 Sound                          snd_* (32 files)               ░░░░░░░░░░   0%
-Menus, nights, game over       rm_menu, obj_gameover*         ░░░░░░░░░░   0%
+Menus, nights, game over       rm_menu, obj_gameover*         ███░░░░░░░  30%
 ----------------------------  -----------------------------  ---------------------
 Animatronics                  6 objects                      █████░░░░░  50%
-All game objects              86 objects                     ██░░░░░░░░  17%
+All game objects              86 objects                     ████░░░░░░  44%
 ```
 
 What is left in the 90% rows:
@@ -37,12 +39,20 @@ What is left in the 90% rows:
 - 6 AM: the black fade (`alpha += 0.02`) needs alpha blending, which Eden broke.
 - Power-out: the jumpscare and the static play, but the office does not fade.
 
-Object count: 15 of 86 objects are reimplemented (`obj_controller`,
+Object count: 38 of 86 objects are reimplemented (`obj_controller`,
 `obj_slidingmovement`, `obj_doors`, `obj_buttons_doors`, `obj_buttons_light`,
 `obj_button_vent`, `obj_door_vent`, `obj_power`, `obj_hours`, `obj_powerout`,
-`obj_6am`, `obj_jumpscare`, `obj_bonnie`, `obj_chica`, `obj_foxy`). Several of
-the 86 are copies for other nights (`obj_controller2` to `5`, `obj_6am2` to
-`5`), so the real share of play logic is higher than 17%.
+`obj_6am`, `obj_jumpscare`, `obj_bonnie2`, `obj_chica2`, `obj_foxy`,
+`obj_camera`, `obj_cameraglitch`, `obj_foxyrunning` and the 13
+`obj_mapcamera*` buttons, plus the shell objects `obj_towarning`,
+`obj_gotomenubutton`, `obj_newgame`, `obj_newspaperskip`, `obj_skipnewspaper`,
+`obj_skipgameover` and `obj_gameoverfadetomenu`). Several of the 86 are copies
+for other nights
+(`obj_controller2` to `5`, `obj_6am2` to `5`), so the real share of play logic
+is higher than 44%.
+
+The details of every object, and the objects that are not in the port yet, are
+in `docs/REVERSE-ENGINEERING.md`.
 
 `tools/extract` reads the game exe and writes every asset out:
 sprites as PNG, sounds as WAV, objects, rooms, code and settings as JSON.
@@ -106,8 +116,10 @@ About 126 MB. Keep this folder out of git (`extracted/` is ignored).
 
 ## Switch test build
 
-The current Switch build draws one whole room from the game data: the backdrop
-and every visible sprite at its room position, in depth order.
+The current Switch build draws one room from the game data: the backdrop and
+every visible sprite at its room position, in depth order. The `rm_game` pack
+also holds the menu screens: the disclaimer, the warning, the menu, the
+newspaper and the game over screen.
 
 1. Extract the game data (see above), then build a pack for one room:
 
@@ -134,10 +146,20 @@ build/sd/switch/fnia_test.nro       -> sdmc:/switch/fnia_test.nro
 build/sd/switch/fnia_nx/pack.bin    -> sdmc:/switch/fnia_nx/pack.bin
 ```
 
-Controls: `L` opens or closes the left door, `R` the right door, `A` toggles
-the left hallway light, `B` the right one, `X` opens or closes the vent door,
-`+` quits. A light turns the other
-one off, and a door button turns both lights off, as in the game.
+Controls in the office: `L` opens or closes the left door, `R` the right door,
+`A` toggles the left hallway light, `B` the right one, `X` opens or closes the
+vent door, `Down` brings the monitor up or down, `+` quits. A light turns the
+other one off, and a door button turns both lights off, as in the game. The
+left stick pans the view. On the monitor it moves the cursor over the map.
+
+Controls on the screens: the left stick moves the game's mouse pointer and `A`
+clicks, the same as the mouse in the original. In order: controls screen ->
+warning -> main menu -> NEW GAME (labelled NIGHT 1) -> newspaper -> night 1.
+The paper moves on by itself after 560 steps, or on a click.
+
+Menu buttons: NIGHT 1 starts night 1. NIGHT 2 to 5 only write a log line for
+now, because `rm_game2` to `rm_game5` are not in the port. FULL SCREEN TOGGLE
+has no effect on the Switch.
 
 On screen: the office room with the power counter, the power bar and the hour
 counter, drawn from `rm_game`, with every sprite animated at

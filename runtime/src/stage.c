@@ -110,7 +110,7 @@ NxPack *nx_pack_open(const char *path, int *error)
   unsigned inst_count = read_u32(data + 12);
   unsigned room_w = read_u32(data + 16);
   unsigned room_h = read_u32(data + 20);
-  if (count == 0 || count > 128 || inst_count > 1024 ||
+  if (count == 0 || count > 224 || inst_count > 1024 ||
       room_w == 0 || room_h == 0 || room_w > 4096 || room_h > 4096)
   {
     free(data);
@@ -231,6 +231,15 @@ float nx_stick_x(void)
   if (!g_pad_ready)
     return 0.0f;
   return padGetStickPos(&g_pad, 0).x;
+}
+
+// Left stick Y, -1 (down) .. 1 (up). Moves the monitor cursor like the mouse
+// in the obj_mapcamera* click events.
+float nx_stick_y(void)
+{
+  if (!g_pad_ready)
+    return 0.0f;
+  return padGetStickPos(&g_pad, 0).y;
 }
 
 // Buttons pressed since the last call; clears the latch.

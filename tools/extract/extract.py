@@ -139,7 +139,10 @@ def main(argv):
 
     sprites_dir = os.path.join(out_dir, 'sprites')
     for sprite in game.sprites:
-        folder = os.path.join(sprites_dir, safe(sprite['name']))
+        # The sprite table has duplicate names (spr_night2, spr_newgame, ...):
+        # keep the table index in the folder so the files never overwrite each
+        # other.
+        folder = os.path.join(sprites_dir, f"{safe(sprite['name'])}_{sprite['index']}")
         os.makedirs(folder, exist_ok=True)
         frames = []
         for i, frame in enumerate(sprite['frames']):

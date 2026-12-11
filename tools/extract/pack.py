@@ -206,6 +206,95 @@ def main(argv):
     if foxy_first is not None:
         instances.append([foxy_first, foxy_frames, 0, 0, -100, 21 << 1, 0, 0])
 
+    # obj_camera: the monitor frame, the 13 camera areas, the map and the
+    # flicker. Roles 22..38, see runtime/src/gfx.cpp. FNIA_NO_CAM=1 leaves the
+    # camera art out, to keep the pack small while testing.
+    if os.environ.get('FNIA_NO_CAM') == '1':
+        camera_enabled = False
+    else:
+        camera_enabled = True
+    cam_first, cam_frames = sprite_first('spr_cameraforeground') if camera_enabled else (None, 0)
+    if cam_first is not None:
+        instances.append([cam_first, cam_frames, 0, 0, -10, 22 << 1, 0, 0])
+
+    AREAS = ['spr_area_1a', 'spr_area_1b', 'spr_area_2a', 'spr_area_2b',
+             'spr_area_2c', 'spr_area_2d', 'spr_area_4a', 'spr_area_4b',
+             'spr_area_5', 'spr_area_7', 'spr_area_8', 'spr_area_9',
+             'spr_area_10']
+    for index, name in enumerate(AREAS):
+        first, frames = sprite_first(name) if camera_enabled else (None, 0)
+        if first is not None:
+            instances.append([first, frames, 0, 0, -10, (23 + index) << 1, 0, 0])
+
+    foxyrun_first, foxyrun_frames = sprite_first('spr_area_2a_foxyrunning') if camera_enabled else (None, 0)
+    if foxyrun_first is not None:
+        instances.append([foxyrun_first, foxyrun_frames, 0, 0, -10, 36 << 1, 0, 0])
+
+    # obj_camera Draw: spr_map at view + (256,192).
+    map_first, map_frames = sprite_first('spr_map') if camera_enabled else (None, 0)
+    if map_first is not None:
+        instances.append([map_first, map_frames, 256, 192, -10, 37 << 1, 0, 0])
+
+    glitch_first, glitch_frames = sprite_first('spr_cameraglitch') if camera_enabled else (None, 0)
+    if glitch_first is not None:
+        instances.append([glitch_first, glitch_frames, 0, 0, -10, 38 << 1, 0, 0])
+
+    # obj_mapcamera* Create positions and Draw frames: spr_square (frame on) and
+    # then spr_cameras at +4,+4.
+    BUTTONS = [(304, 180, 0), (296, 208, 1), (304, 308, 2), (304, 328, 3),
+               (276, 248, 7), (428, 272, 9), (360, 308, 12), (360, 328, 13),
+               (240, 224, 10), (412, 224, 6), (260, 310, 8), (390, 288, 10),
+               (330, 285, 11)]
+    square_first, square_frames = sprite_first('spr_square') if camera_enabled else (None, 0)
+    cameras_first, cameras_frames = sprite_first('spr_cameras') if camera_enabled else (None, 0)
+    for index, (bx, by, label) in enumerate(BUTTONS):
+        if square_first is not None:
+            instances.append([square_first, square_frames, bx, by, -15,
+                              (40 + index) << 1, 0, 0])
+        if cameras_first is not None:
+            instances.append([cameras_first + label, 1, bx + 4, by + 4, -15,
+                              (55 + index) << 1, 0, 0])
+
+    # Menu screens. The game opens on rm_disclaimer, goes to rm_information
+    # (the warning), then rm_menu; NEW GAME opens rm_newspaperintro, and its
+    # CONTINUE starts rm_game (night 1). rm_gameover follows a jumpscare.
+    # Roles, see runtime/src/gfx.cpp: 70 menu backdrop, 71..76 menu buttons,
+    # 80/81 disclaimer, 82/83 warning, 84/85 newspaper, 86/87 game over.
+    def background_first(name):
+        bg = next((b for b in backgrounds.values() if b['name'] == name and 'file' in b), None)
+        if bg is None:
+            return None
+        first = len(images)
+        images.append((bg['name'], bg['file'], bg['width'], bg['height'], 0, 0))
+        return first
+
+    def screen_bg(role, name):
+        first = background_first(name)
+        if first is not None:
+            instances.append([first, 1, 0, 0, -300, role << 1, 0, 0])
+
+    screen_bg(70, 'back_menu')
+    # The game shows five night buttons; obj_newgame's art is labelled
+    # NIGHT 1 in the original menu (the exe also holds an unused NEW GAME
+    # sprite, which the port does not use).
+    for role, name, x, y in ((71, 'spr_fullscreen', -16, 192), (72, 'spr_night1', -48, 224),
+                             (73, 'spr_night2', -48, 240), (74, 'spr_night3', -48, 256),
+                             (75, 'spr_night4', -48, 272), (76, 'spr_night5', -48, 288)):
+        first, frames = sprite_first(name)
+        if first is not None:
+            instances.append([first, frames, x, y, -300, role << 1, 0, 0])
+    screen_bg(80, 'bg_disclaimer')
+    screen_bg(82, 'bg_information')
+    screen_bg(84, 'bg_newspaperintro')
+    screen_bg(86, 'bg_gameover')
+    for role, name, x, y in ((81, 'spri_gotomenubutton', 320, 304),
+                             (83, 'spri_gotomenubutton', 176, 288),
+                             (85, 'spr_continue', 336, 320),
+                             (87, 'spr_continue', 336, 320)):
+        first, frames = sprite_first(name)
+        if first is not None:
+            instances.append([first, frames, x, y, -300, role << 1, 0, 0])
+
     # obj_jumpscare ends with sprite_index = spr_interrupted (6 frames).
     intr_first, intr_frames = sprite_first('spr_interrupted')
     if intr_first is not None:
@@ -216,7 +305,7 @@ def main(argv):
     images.append(('white', None, 1, 1, 0, 0))
     images.append(('black', None, 1, 1, 0, 0))
 
-    if len(images) > 128:
+    if len(images) > 224:
         raise SystemExit(f'too many images: {len(images)}')
 
     # GameMaker draws the highest depth first.
