@@ -13,8 +13,10 @@
 #include <deko3d.hpp>
 #include <switch/arm/cache.h>
 
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <zlib.h>
 
 #include "pack.h"
 #include "shaders.h"
@@ -24,6 +26,13 @@ extern "C" void nx_logf(const char* fmt, ...);
 extern "C" u64 nx_buttons(void);
 extern "C" float nx_stick_x(void);
 extern "C" float nx_stick_y(void);
+extern "C" float nx_stick_rx(void);
+extern "C" int nx_touch(int* x, int* y);
+extern "C" void nx_snd_play(const char* name);
+extern "C" void nx_snd_loop(const char* name);
+extern "C" void nx_snd_stop(const char* name);
+extern "C" void nx_snd_stop_all(void);
+extern "C" int nx_snd_playing(const char* name);
 
 namespace
 {
@@ -34,18 +43,27 @@ namespace
   // The data block holds the image descriptors (32 bytes each), the sampler,
   // then the vertex buffers. 192 images need 6144 bytes of descriptors, so the
   // vertices start at 0x2000 and the block is 16 KB.
-  constexpr unsigned DATA_SIZE = 0x6000;
+  constexpr unsigned DATA_SIZE = 0x7000;
   constexpr unsigned CODE_SIZE = 0x2000;
+  // One quad is 4 vertices of 20 bytes = 80 bytes. The slots below are 0x60
+  // apart: a 0x40 spacing (from the old 16-byte vertex) made each quad
+  // overwrite the next one.
   constexpr unsigned VERTEX_OFF = 0x4000;
-  constexpr unsigned FLIP_OFF = 0x4040;
+  constexpr unsigned FLIP_OFF = 0x4060;
   // Camera area images use their own vertex buffer: the UV window moves with
   // obj_camera.offset, so the vertices are rewritten every frame.
-  constexpr unsigned AREA_VERT_OFF = 0x4080;
-  constexpr unsigned CURSOR_VERT_OFF = 0x40C0;
+  constexpr unsigned AREA_VERT_OFF = 0x40C0;
+  constexpr unsigned CURSOR_VERT_OFF = 0x4120;
+  constexpr unsigned CURSOR_BORDER_OFF = 0x4180;
   // Menu buttons at x = -48 and -16 hang off the view; these quads start at
   // the view edge with matching texture coordinates, so the crop is exact.
-  constexpr unsigned MENU_VERT48_OFF = 0x4100;
-  constexpr unsigned MENU_VERT16_OFF = 0x4140;
+  constexpr unsigned MENU_VERT48_OFF = 0x41E0;
+  constexpr unsigned MENU_VERT16_OFF = 0x4240;
+  // Every sprite needs an alpha, for the 6 AM fade and for the soft edges of
+  // the game art. The quads below hold the same corner positions and UVs with
+  // alpha 0, 1/64 .. 64/64, so a draw picks the quad it needs.
+  constexpr unsigned ALPHA_QUAD_OFF = 0x42A0;  // 65 quads, 5200 bytes
+  constexpr unsigned ALPHA_FLIP_OFF = 0x5700;
   constexpr unsigned MAX_IMAGES = 320;  // the jumpscares add 95 frames
   constexpr unsigned MAX_INSTANCES = 128;
   constexpr unsigned MAX_FRAMES = 64;  // spr_jumpscare_springbonnie has 59 frames
@@ -55,26 +73,28 @@ namespace
   {
     float x, y;
     float u, v;
+    float a;
   };
 
   constexpr Vertex QUAD[4] = {
-      {-1.0f, -1.0f, 0.0f, 1.0f},
-      {1.0f, -1.0f, 1.0f, 1.0f},
-      {1.0f, 1.0f, 1.0f, 0.0f},
-      {-1.0f, 1.0f, 0.0f, 0.0f},
+      {-1.0f, -1.0f, 0.0f, 1.0f, 1.0f},
+      {1.0f, -1.0f, 1.0f, 1.0f, 1.0f},
+      {1.0f, 1.0f, 1.0f, 0.0f, 1.0f},
+      {-1.0f, 1.0f, 0.0f, 0.0f, 1.0f},
   };
 
   // Mirrored quad, for image_xscale = -1. GameMaker mirrors around the origin.
   constexpr Vertex QUAD_FLIP[4] = {
-      {-1.0f, -1.0f, 1.0f, 1.0f},
-      {1.0f, -1.0f, 0.0f, 1.0f},
-      {1.0f, 1.0f, 0.0f, 0.0f},
-      {-1.0f, 1.0f, 1.0f, 0.0f},
+      {-1.0f, -1.0f, 1.0f, 1.0f, 1.0f},
+      {1.0f, -1.0f, 0.0f, 1.0f, 1.0f},
+      {1.0f, 1.0f, 0.0f, 0.0f, 1.0f},
+      {-1.0f, 1.0f, 1.0f, 0.0f, 1.0f},
   };
 
   constexpr DkVtxAttribState ATTRIBS[] = {
       {0, 0, offsetof(Vertex, x), DkVtxAttribSize_2x32, DkVtxAttribType_Float, 0},
       {0, 0, offsetof(Vertex, u), DkVtxAttribSize_2x32, DkVtxAttribType_Float, 0},
+      {0, 0, offsetof(Vertex, a), DkVtxAttribSize_1x32, DkVtxAttribType_Float, 0},
   };
   constexpr DkVtxBufferState BUFFERS[] = {
       {sizeof(Vertex), 0},
@@ -118,11 +138,15 @@ namespace
   int g_instance_acc[MAX_INSTANCES] = {};
   int g_anim_speeds[MAX_INSTANCES] = {};
   unsigned g_role[MAX_INSTANCES] = {};      // 1/2 doors, 3/4 door buttons
+  float g_inst_left[MAX_INSTANCES] = {};    // room x of the sprite's left edge
+  float g_inst_w[MAX_INSTANCES] = {};       // sprite width
   float g_door_pos[MAX_INSTANCES] = {};     // image_index, fractional
   float g_door_target[MAX_INSTANCES] = {};  // 0 open .. frame_count-1 closed
   unsigned g_instance_count = 0;
   constexpr float DOOR_SPEED = 0.8f;        // obj_doors image_speed
   bool g_light[2] = {false, false};         // 0 left hallway, 1 right
+  bool g_left_doorscare_sound = true;       // global.playleftdoorscaresound
+  bool g_right_doorscare_sound = true;
 
   // obj_power and obj_hours state, from their real code.
   int g_poweruse = 0;                       // global.poweruse, 0..4
@@ -133,6 +157,7 @@ namespace
   unsigned g_white_image = 0;
   unsigned g_black_image = 0;
   DkCmdList g_mask_list = 0;
+  DkCmdList g_fade_lists[65] = {};  // black view quad, alpha 0 .. 1
   DkCmdList g_digit_lists[3][10] = {};
 
   // obj_powerout and obj_6am states.
@@ -141,6 +166,7 @@ namespace
   unsigned g_state_timer = 0;
   unsigned g_powerout_frame = 0;
   unsigned g_6am_frame = 0;
+  float g_6am_alpha = 0.0f;   // obj_6am alpha, +0.02 per step
   unsigned g_jump_frame = 0;
   unsigned g_intr_frame = 0;
   unsigned g_flicker = 0;
@@ -205,6 +231,8 @@ namespace
   constexpr unsigned R_CONTINUE = 85;    // spr_continue at 336,320
   constexpr unsigned R_DEADBG = 86;      // bg_gameover
   constexpr unsigned R_ENDING = 87;      // bg_democomeplete
+  constexpr unsigned R_MENUSTATIC = 95;  // obj_menustatic, 6 frames of noise
+  constexpr unsigned R_OFFICE_GOLDEN = 96;  // spr_office_goldenfreddy at 0,0
   // obj_controller Draw: spr_officelights frames 2..4, the animatronic at the
   // door (Bonnie, Chica, Mangle).
   constexpr unsigned R_LIGHT_BONNIE = 88;
@@ -252,7 +280,8 @@ namespace
   enum Scene { SC_DISCLAIMER, SC_WARNING, SC_MENU, SC_NEWSPAPER, SC_NIGHT, SC_GAMEOVER, SC_ENDING };
   Scene g_scene = SC_DISCLAIMER;
   unsigned g_scene_timer = 0;
-  float g_cursor_x = 256.0f, g_cursor_y = 180.0f;  // the game's mouse pointer
+  unsigned g_menu_sel = 0;                        // 0..4, NIGHT 1..5
+  float g_cursor_x = 256.0f, g_cursor_y = 180.0f;  // tap position on the screens
   unsigned g_intr_left = 0;                        // steps left of the static
 
   unsigned g_foxy_already_ran = 0;  // global.foxyalreadyran
@@ -266,6 +295,15 @@ namespace
   DkCmdList g_foxyrun_lists[MAX_FRAMES] = {};
   DkCmdList g_glitch_lists[MAX_FRAMES] = {};
   DkCmdList g_cursor_list = 0;
+  DkCmdList g_menu_sel_lists[5] = {};
+
+  // obj_freddynosenoise: seven 5x5 noses on the office poster.
+  struct ScreenPoint
+  {
+    float x, y;
+  };
+  ScreenPoint g_noses[8];
+  unsigned g_nose_count = 0;
 
   // obj_bonnie2 Create (night 1 Bonnie; obj_bonnie is never in a room).
   void bonnie_create()
@@ -297,6 +335,36 @@ namespace
 
   void start_jumpscare(unsigned role)
   {
+    // obj_jumpscare Create: sound_stop_all, stop the breathing, play the scream.
+    // The animatronic then swaps the scream for its own scare sound.
+    nx_snd_stop_all();
+    nx_snd_stop("snd_breathing");
+    nx_snd_play("snd_scream");
+    if (role == 20)
+    {
+      nx_snd_stop("snd_scream");
+      nx_snd_play("snd_chicajumpscare");
+    }
+    else if (role == 21)
+    {
+      nx_snd_stop("snd_scream");
+      nx_snd_play("snd_foxyscare");
+    }
+    else if (role == R_SCARE_MANGLE)
+    {
+      nx_snd_stop("snd_scream");
+      nx_snd_play("snd_manglescare");
+    }
+    else if (role == R_SCARE_GOLDEN)
+    {
+      nx_snd_stop("snd_scream");
+      nx_snd_play("snd_goldenfreddy_death");
+    }
+    else if (role == R_SCARE_SPRING)
+    {
+      nx_snd_stop("snd_scream");
+      nx_snd_play("snd_springbonniescare");
+    }
     // obj_camera event_user(0) destroys the monitor.
     g_mon.up = false;
     g_mon.foreground = false;
@@ -506,6 +574,7 @@ namespace
           if (g_mon.up && g_mon.area == 10)
             cam_break(10);
           g_golden.room = 3;
+          nx_snd_play("snd_office_goldenfreddy");  // it laughs in the office
           break;
         case 3:
           g_golden.room = 4;
@@ -619,6 +688,7 @@ namespace
       return;
     if (!g_mon.broken[area])
       nx_logf("gfx: camera %u broken", area);
+    nx_snd_play("snd_static");
     g_mon.broken[area] = true;
     g_mon.broken_timer[area] = 150;
   }
@@ -641,6 +711,7 @@ namespace
     g_mon.cursor_x = 256.0f;
     g_mon.cursor_y = 180.0f;
     g_poweruse += 1;  // obj_camera Create
+    nx_snd_play("snd_monitorup");
     nx_log("gfx: monitor up");
   }
 
@@ -654,6 +725,10 @@ namespace
     g_mon.image_index = 10.2f;
     g_mon.glitch = 99.0f;
     g_poweruse -= 1;
+    // obj_camera keypress 40 / other 7 10.
+    nx_snd_loop("snd_energy");
+    nx_snd_stop("snd_monitorup");
+    nx_snd_play("snd_monitordown");
     nx_log("gfx: monitor down");
     // obj_camera event_user(0) creates every matching jumpscare, so the last
     // one created is the one on top. The order here is its reverse.
@@ -684,8 +759,60 @@ namespace
         continue;
       g_mon.area = static_cast<int>(a);
       g_mon.glitch = 0.0f;  // instance_create(x,y,obj_cameraglitch)
+      nx_snd_play("snd_cameraswap");
       nx_logf("gfx: camera %u", a);
       break;
+    }
+  }
+
+  // The camera map has no pointer in the port: a push of the left stick
+  // clicks the nearest camera in that direction, like a mouse click there.
+  void camera_cycle(float sx, float sy)
+  {
+    static bool latched = false;
+    if (fabsf(sx) < 0.5f && fabsf(sy) < 0.5f)
+    {
+      latched = false;
+      return;
+    }
+    if (latched)
+      return;
+    latched = true;
+    const CamArea& cur = g_areas[g_mon.area];
+    const float cx = cur.x + 15.0f, cy = cur.y + 10.0f;
+    int best = -1;
+    float best_score = 1e9f;
+    for (unsigned a = 0; a < AREA_COUNT; ++a)
+    {
+      if (static_cast<int>(a) == g_mon.area)
+        continue;
+      const float ax = g_areas[a].x + 15.0f, ay = g_areas[a].y + 10.0f;
+      const float dx = ax - cx, dy = ay - cy;
+      float score;
+      if (fabsf(sx) >= fabsf(sy))
+      {
+        if (sx > 0.0f ? dx <= 0.0f : dx >= 0.0f)
+          continue;
+        score = fabsf(dx) + 2.0f * fabsf(dy);
+      }
+      else
+      {
+        // The stick Y is +up, while the map Y grows down.
+        if (sy > 0.0f ? dy >= 0.0f : dy <= 0.0f)
+          continue;
+        score = fabsf(dy) + 2.0f * fabsf(dx);
+      }
+      if (score < best_score)
+      {
+        best_score = score;
+        best = static_cast<int>(a);
+      }
+    }
+    if (best >= 0)
+    {
+      g_mon.cursor_x = g_areas[best].x + 15.0f;
+      g_mon.cursor_y = g_areas[best].y + 10.0f;
+      camera_click();
     }
   }
 
@@ -758,18 +885,20 @@ namespace
       {
         g_mon.foreground = true;
         g_mon.glitch = 0.0f;  // instance_create(x,y,obj_cameraglitch)
+        nx_snd_stop("snd_energy");
         nx_log("gfx: camera up");
       }
     }
     else if (g_mon.foreground && g_mon.pull)
     {
-      g_mon.image_index -= g_state == ST_POWEROUT ? 1.0f : 0.5f;
+      g_mon.image_index -= g_state == ST_POWEROUT ? 1.0f : 2.0f;
       if (g_mon.image_index < 0.0f)
       {
         g_mon.up = false;
         g_mon.foreground = false;
         g_mon.pull = false;
         g_mon.image_index = 0.0f;
+        nx_log("gfx: monitor closed");
       }
     }
     // The camera image pans by itself.
@@ -814,6 +943,7 @@ namespace
       g_mon.foxyrun = 0.0f;
       g_foxy_already_ran = 1;
       g_foxy.movetime = 150;
+      nx_snd_play("snd_foxyrunning");  // obj_foxyrunning Create
       nx_log("gfx: foxy running");
     }
     if (g_mon.foxyrunning)
@@ -993,12 +1123,17 @@ namespace
   }
 
   // Record a textured quad that fills the viewport. Mirrored sprites use the
-  // flipped vertex buffer.
-  void record_quad(float x, float y, float w, float h, unsigned texture, bool mirrored)
+  // flipped vertex buffer. `alpha` picks one of the 65 pre-built quads.
+  void record_quad(float x, float y, float w, float h, unsigned texture, bool mirrored,
+                   float alpha = 1.0f)
   {
+    unsigned k = static_cast<unsigned>(alpha * 64.0f + 0.5f);
+    if (k > 64)
+      k = 64;
     g_cmdbuf.setViewports(0, {{x, y, w, h, 0.0f, 1.0f}});
     g_cmdbuf.bindTextures(DkStage_Fragment, 0, dkMakeTextureHandle(texture, 0));
-    g_cmdbuf.bindVtxBuffer(0, dkMemBlockGetGpuAddr(g_data_mem) + (mirrored ? FLIP_OFF : VERTEX_OFF),
+    g_cmdbuf.bindVtxBuffer(0, dkMemBlockGetGpuAddr(g_data_mem) +
+                                  (mirrored ? ALPHA_FLIP_OFF : ALPHA_QUAD_OFF) + k * sizeof(QUAD),
                            sizeof(QUAD));
     g_cmdbuf.draw(DkPrimitive_Quads, 4, 1, 0, 0);
   }
@@ -1006,6 +1141,17 @@ namespace
   bool inside(float x, float y, float w, float h)
   {
     return g_cursor_x >= x && g_cursor_x < x + w && g_cursor_y >= y && g_cursor_y < y + h;
+  }
+
+  // The original clicks the room buttons with the mouse, so a button only
+  // works while it is inside the 512-wide view. The left buttons are at x=4
+  // and the right ones at x=748, so the player must pan to that side first.
+  bool button_in_view(unsigned role)
+  {
+    for (unsigned i = 0; i < g_instance_count; ++i)
+      if (g_role[i] == role)
+        return g_inst_left[i] + g_inst_w[i] > g_cam && g_inst_left[i] < g_cam + VIEW_W;
+    return false;
   }
 
   // Fresh night 1, for obj_newspaperskip and obj_skipnewspaper: both jump to
@@ -1024,6 +1170,9 @@ namespace
     g_jump_frame = 0;
     g_intr_frame = 0;
     g_intr_left = 0;
+    g_6am_alpha = 0.0f;
+    g_left_doorscare_sound = true;
+    g_right_doorscare_sound = true;
     g_door_speed = 0.8f;
     g_left_door_closed = false;
     g_right_door_closed = false;
@@ -1063,6 +1212,15 @@ namespace
   {
     g_night = night;
     reset_night();
+    // obj_controller Create loops the ambience and the fan energy.
+    nx_snd_stop_all();
+    nx_snd_loop("snd_ambience");
+    nx_snd_loop("snd_energy");
+    // obj_phonecall1..5 Create: the night's phone call starts at once.
+    static const char* CALLS[5] = {"snd_phonecall1", "snd_phonecall2", "snd_phonecall3",
+                                   "snd_phonecall4", "snd_phonecall5"};
+    if (night >= 1 && night <= 5)
+      nx_snd_play(CALLS[night - 1]);
     // rm_game has no obj_foxy; rm_game2 adds it, rm_game3 obj_mangle,
     // rm_game4 obj_goldenfreddy and obj_office_goldenfreddy, rm_game5
     // obj_springbonnie.
@@ -1075,31 +1233,82 @@ namespace
     nx_logf("gfx: night %d", night);
   }
 
-  // Every menu screen is a mouse click in the original. The stick moves the
-  // cursor and A is the left mouse button.
+  // obj_menumusic: stop the leftover interface sounds, then loop the menu
+  // music.
+  void menu_music_start()
+  {
+    nx_snd_stop("snd_cameraswap");
+    nx_snd_stop("snd_error");
+    nx_snd_stop("snd_static");
+    nx_snd_stop("snd_monitorup");
+    nx_snd_stop("snd_energy");
+    nx_snd_loop("snd_menumusic");
+  }
+
+  // obj_stopaphonecall and obj_endmusic: the menu, newspaper and game over
+  // rooms stop the phone calls and the music.
+  void stop_calls_and_music()
+  {
+    nx_snd_stop("snd_menumusic");
+    nx_snd_stop("snd_endingmusic");
+    nx_snd_stop("snd_phonecall1");
+    nx_snd_stop("snd_phonecall2");
+    nx_snd_stop("snd_phonecall3");
+    nx_snd_stop("snd_phonecall4");
+    nx_snd_stop("snd_phonecall5");
+    nx_snd_stop("snd_breathing");
+    nx_snd_stop("snd_goldenfreddy_death");
+  }
+
+  // The menu has no pointer: the D-pad moves the night selection and A
+  // starts it. A touch picks the night under the finger.
   void step_scene()
   {
     ++g_scene_timer;
-    g_cursor_x += nx_stick_x() * 8.0f;
-    g_cursor_y -= nx_stick_y() * 8.0f;
-    if (g_cursor_x < 0.0f)
-      g_cursor_x = 0.0f;
-    if (g_cursor_x > VIEW_W - 1.0f)
-      g_cursor_x = VIEW_W - 1.0f;
-    if (g_cursor_y < 0.0f)
-      g_cursor_y = 0.0f;
-    if (g_cursor_y > VIEW_H - 1.0f)
-      g_cursor_y = VIEW_H - 1.0f;
-    bool click = (nx_buttons() & HidNpadButton_A) != 0;
+    const u64 b = nx_buttons();
+    bool click = (b & HidNpadButton_A) != 0;
+    if (b & HidNpadButton_Up)
+    {
+      if (g_menu_sel > 0)
+        --g_menu_sel;
+    }
+    if (b & HidNpadButton_Down)
+    {
+      if (g_menu_sel < 4)
+        ++g_menu_sel;
+    }
+    int tx = 0, ty = 0;
+    if (nx_touch(&tx, &ty))
+    {
+      const float vx = (tx - g_off_x) / g_scale;
+      const float vy = (ty - g_off_y) / g_scale;
+      if (g_scene == SC_MENU)
+      {
+        if (vx >= 0.0f && vx < 175.0f && vy >= 224.0f && vy < 224.0f + 16.0f * 5.0f)
+        {
+          g_menu_sel = static_cast<unsigned>((vy - 224.0f) / 16.0f);
+          click = true;
+        }
+        else if (vx >= -16.0f && vx < 159.0f && vy >= 192.0f && vy < 242.0f)
+          nx_log("gfx: fullscreen button, no window on Switch");
+      }
+      else
+        click = true;  // any tap moves these screens on
+    }
+#if FNIA_AUTO_TEST == 23
+    if (g_scene_timer == 30)
+      g_menu_sel = 2;  // test: move the indicator to NIGHT 3
+#endif
 #if FNIA_AUTO_TEST == 26
     if (g_scene_timer == 300)
-      click = true;  // test: click the cursor position once, 10 s in
+      click = true;  // test: pick the selected night, 10 s in
 #endif
     switch (g_scene)
     {
       case SC_DISCLAIMER:
-        // obj_towarning: room 7, rm_information (the warning).
-        if (click && inside(320, 304, 175, 50))
+        // obj_towarning: room 7, rm_information (the warning). A press of A
+        // anywhere moves on, so the screen never traps the player.
+        if (click)
         {
           g_scene = SC_WARNING;
           g_scene_timer = 0;
@@ -1108,46 +1317,43 @@ namespace
         break;
       case SC_WARNING:
         // obj_gotomenubutton: room 2, rm_menu.
-        if (click && inside(176, 288, 175, 50))
+        if (click)
         {
           g_scene = SC_MENU;
           g_scene_timer = 0;
+          menu_music_start();
           nx_log("gfx: menu");
         }
         break;
       case SC_MENU:
         if (!click)
           break;
-        if (inside(-48, 224, 175, 50))
+        if (g_menu_sel == 0)
         {
-          // obj_newgame: room 8, rm_newspaperintro.
+          // obj_newgame: room 8, rm_newspaperintro (obj_endmusic stops the
+          // menu music there).
           g_scene = SC_NEWSPAPER;
           g_scene_timer = 0;
+          nx_snd_stop("snd_menumusic");
+          nx_snd_stop("snd_endingmusic");
           nx_log("gfx: newspaper");
         }
-        else if (inside(-48, 240, 175, 50))
-          start_night(2);  // obj_night2: room 15, rm_game2
-        else if (inside(-48, 256, 175, 50))
-          start_night(3);  // obj_night3: room 16, rm_game3
-        else if (inside(-48, 272, 175, 50))
-          start_night(4);  // obj_night4: room 17, rm_game4
-        else if (inside(-48, 288, 175, 50))
-          start_night(5);  // obj_night5: room 18, rm_game5
-        else if (inside(-16, 192, 175, 50))
-          nx_log("gfx: fullscreen button, no window on Switch");
+        else
+          start_night(g_menu_sel + 1);  // obj_night2..5: rooms 15..18
         break;
       case SC_NEWSPAPER:
         // obj_newspaperskip alarm[0] = 560, or obj_skipnewspaper click:
         // room 0, rm_game.
-        if (g_scene_timer >= 560 || (click && inside(336, 320, 175, 50)))
+        if (g_scene_timer >= 560 || click)
           start_night(1);
         break;
       case SC_GAMEOVER:
         // obj_skipgameover: action_restart_game, back to the start room.
-        if (click && inside(336, 320, 175, 50))
+        if (click)
         {
           g_scene = SC_DISCLAIMER;
           g_scene_timer = 0;
+          stop_calls_and_music();
           nx_log("gfx: restart");
         }
         else if (g_scene_timer >= 600)
@@ -1155,6 +1361,7 @@ namespace
           // obj_gameoverfadetomenu alarm[0] = 600, then room 2.
           g_scene = SC_MENU;
           g_scene_timer = 0;
+          menu_music_start();
           nx_log("gfx: game over fades to the menu");
         }
         break;
@@ -1236,10 +1443,40 @@ extern "C" int nx_gfx_init(NxPack* pack)
   for (unsigned i = 0; i < FB_NUM; ++i)
     g_fbs[i].initialize(fb_layout, g_fb_mem, i * fb_size);
 
-  // Every pack image becomes one texture and one image descriptor.
+  // Every pack image becomes one texture and one image descriptor. The pack
+  // holds zlib compressed pixels, so each image is inflated and copied through
+  // one shared 8 MB staging block. All copies of a batch go into one command
+  // list: waiting after every single texture made Eden load the pack for
+  // minutes.
   nx_log("gfx: textures");
   unsigned char* data_cpu = static_cast<unsigned char*>(dkMemBlockGetCpuAddr(g_data_mem));
   const DkGpuAddr data_gpu = dkMemBlockGetGpuAddr(g_data_mem);
+
+  unsigned max_bytes = 0;
+  for (unsigned i = 0; i < g_image_count; ++i)
+  {
+    const unsigned bytes = pack->images[i].width * pack->images[i].height * 4;
+    if (bytes > max_bytes)
+      max_bytes = bytes;
+  }
+  unsigned char* decode = static_cast<unsigned char*>(std::malloc(max_bytes));
+  constexpr unsigned STAGE_SIZE = 8u << 20;
+  DkMemBlock staging = make_block(g_device, STAGE_SIZE,
+                                  DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
+  if (!decode || !staging)
+    return 11;
+  unsigned char* stage_cpu = static_cast<unsigned char*>(dkMemBlockGetCpuAddr(staging));
+  unsigned stage_used = 0;
+  unsigned batches = 0;
+
+  auto submit_batch = [&]() {
+    if (stage_used == 0)
+      return;
+    g_queue.submitCommands(g_cmdbuf.finishList());
+    g_queue.waitIdle();
+    stage_used = 0;
+    ++batches;
+  };
 
   for (unsigned i = 0; i < g_image_count; ++i)
   {
@@ -1261,29 +1498,41 @@ extern "C" int nx_gfx_init(NxPack* pack)
     g_images[i].initialize(layout, g_image_mems[i], 0);
 
     const unsigned bytes = img.width * img.height * 4;
-    DkMemBlock staging = make_block(g_device, bytes, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
-    if (!staging)
+    const unsigned slot = (bytes + 0x3Fu) & ~0x3Fu;
+    if (bytes > STAGE_SIZE)
       return 11;
-    unsigned char* cpu = static_cast<unsigned char*>(dkMemBlockGetCpuAddr(staging));
-    if (!cpu)
-      return 11;
-    std::memcpy(cpu, img.pixels, bytes);
-    armDCacheFlush(cpu, bytes);
+    if (stage_used + slot > STAGE_SIZE)
+      submit_batch();
+
+    const unsigned char* src_pixels = img.pixels;
+    if (img.compressed_size)
+    {
+      uLongf out = bytes;
+      if (uncompress(decode, &out, img.pixels, img.compressed_size) != Z_OK || out != bytes)
+      {
+        nx_logf("gfx: image %u will not inflate", i);
+        return 25;
+      }
+      src_pixels = decode;
+    }
+    std::memcpy(stage_cpu + stage_used, src_pixels, bytes);
+    armDCacheFlush(stage_cpu + stage_used, bytes);
 
     dk::ImageView dst{g_images[i]};
-    DkCopyBuf src{dkMemBlockGetGpuAddr(staging), 0, 0};
+    DkCopyBuf src{dkMemBlockGetGpuAddr(staging) + stage_used, 0, 0};
     DkImageRect rect{0, 0, 0, img.width, img.height, 1};
     dkCmdBufCopyBufferToImage(g_cmdbuf, &src, &dst, &rect, 0);
-    g_queue.submitCommands(g_cmdbuf.finishList());
-    g_queue.waitIdle();
-    dkMemBlockDestroy(staging);
+    stage_used += slot;
 
     dk::ImageView view{g_images[i]};
     dk::ImageDescriptor desc;
     desc.initialize(view, false, false);
     std::memcpy(data_cpu + i * 32, &desc, sizeof(desc));
-    nx_logf("gfx: image %u %ux%u %s", i, img.width, img.height, img.name);
   }
+  submit_batch();
+  std::free(decode);
+  dkMemBlockDestroy(staging);
+  nx_logf("gfx: %u textures in %u batches", g_image_count, batches);
 
   dk::Sampler sampler;
   sampler.setFilter(DkFilter_Linear, DkFilter_Linear);
@@ -1291,15 +1540,25 @@ extern "C" int nx_gfx_init(NxPack* pack)
   dk::SamplerDescriptor sampler_desc;
   sampler_desc.initialize(sampler);
   std::memcpy(data_cpu + g_image_count * 32, &sampler_desc, sizeof(sampler_desc));
-  std::memcpy(data_cpu + VERTEX_OFF, QUAD, sizeof(QUAD));
+      std::memcpy(data_cpu + VERTEX_OFF, QUAD, sizeof(QUAD));
   std::memcpy(data_cpu + FLIP_OFF, QUAD_FLIP, sizeof(QUAD_FLIP));
+  for (unsigned k = 0; k <= 64; ++k)
+  {
+    const float a = static_cast<float>(k) / 64.0f;
+    const Vertex plain[4] = {{-1.0f, -1.0f, 0.0f, 1.0f, a}, {1.0f, -1.0f, 1.0f, 1.0f, a},
+                             {1.0f, 1.0f, 1.0f, 0.0f, a}, {-1.0f, 1.0f, 0.0f, 0.0f, a}};
+    const Vertex flip[4] = {{-1.0f, -1.0f, 1.0f, 1.0f, a}, {1.0f, -1.0f, 0.0f, 1.0f, a},
+                            {1.0f, 1.0f, 0.0f, 0.0f, a}, {-1.0f, 1.0f, 1.0f, 0.0f, a}};
+    std::memcpy(data_cpu + ALPHA_QUAD_OFF + k * sizeof(QUAD), plain, sizeof(plain));
+    std::memcpy(data_cpu + ALPHA_FLIP_OFF + k * sizeof(QUAD), flip, sizeof(flip));
+  }
   {
     // Cropped menu buttons: the sprite is 175 wide, the first 48 (or 16) pixels
     // hang off the left edge of the view.
-    const Vertex crop48[4] = {{-1.0f, -1.0f, 48.0f / 175.0f, 1.0f}, {1.0f, -1.0f, 1.0f, 1.0f},
-                              {1.0f, 1.0f, 1.0f, 0.0f}, {-1.0f, 1.0f, 48.0f / 175.0f, 0.0f}};
-    const Vertex crop16[4] = {{-1.0f, -1.0f, 16.0f / 175.0f, 1.0f}, {1.0f, -1.0f, 1.0f, 1.0f},
-                              {1.0f, 1.0f, 1.0f, 0.0f}, {-1.0f, 1.0f, 16.0f / 175.0f, 0.0f}};
+    const Vertex crop48[4] = {{-1.0f, -1.0f, 48.0f / 175.0f, 1.0f, 1.0f}, {1.0f, -1.0f, 1.0f, 1.0f, 1.0f},
+                              {1.0f, 1.0f, 1.0f, 0.0f, 1.0f}, {-1.0f, 1.0f, 48.0f / 175.0f, 0.0f, 1.0f}};
+    const Vertex crop16[4] = {{-1.0f, -1.0f, 16.0f / 175.0f, 1.0f, 1.0f}, {1.0f, -1.0f, 1.0f, 1.0f, 1.0f},
+                              {1.0f, 1.0f, 1.0f, 0.0f, 1.0f}, {-1.0f, 1.0f, 16.0f / 175.0f, 0.0f, 1.0f}};
     std::memcpy(data_cpu + MENU_VERT48_OFF, crop48, sizeof(crop48));
     std::memcpy(data_cpu + MENU_VERT16_OFF, crop16, sizeof(crop16));
   }
@@ -1327,17 +1586,21 @@ extern "C" int nx_gfx_init(NxPack* pack)
   // Common state for every list.
   auto common_state = [&]() {
     dk::RasterizerState rasterizer;
+    dk::BlendState blend_state;
     dk::ColorState color_state;
     dk::ColorWriteState write_state;
+    // Sprite alpha: src * a + dst * (1 - a), the same as draw_set_alpha.
+    color_state.setBlendEnable(0, true);
     g_cmdbuf.barrier(DkBarrier_None, DkInvalidateFlags_Descriptors | DkInvalidateFlags_Image);
     g_cmdbuf.bindShaders(DkStageFlag_GraphicsMask, {&g_vert, &g_frag});
     g_cmdbuf.bindImageDescriptorSet(data_gpu, g_image_count);
     g_cmdbuf.bindSamplerDescriptorSet(data_gpu + g_image_count * 32, 1);
     g_cmdbuf.bindRasterizerState(rasterizer);
+    g_cmdbuf.bindBlendStates(0, blend_state);
     g_cmdbuf.bindColorState(color_state);
     g_cmdbuf.bindColorWriteState(write_state);
     g_cmdbuf.bindVtxBuffer(0, data_gpu + VERTEX_OFF, sizeof(QUAD));
-    g_cmdbuf.bindVtxAttribState({ATTRIBS[0], ATTRIBS[1]});
+    g_cmdbuf.bindVtxAttribState({ATTRIBS[0], ATTRIBS[1], ATTRIBS[2]});
     g_cmdbuf.bindVtxBufferState({BUFFERS[0]});
     // Everything stays inside the game view, so the bars never show art.
     g_cmdbuf.setScissors(0, {{static_cast<unsigned>(off_x), static_cast<unsigned>(off_y),
@@ -1367,7 +1630,12 @@ extern "C" int nx_gfx_init(NxPack* pack)
     g_instance_frame_idx[i] = inst.initial_frame < frames ? inst.initial_frame : 0;
     g_instance_acc[i] = 0;
     g_anim_speeds[i] = inst.speed_milli;
-    g_role[i] = (inst.flags >> 1) & 0x7Fu;  // roles go up to 67
+    g_role[i] = (inst.flags >> 1) & 0x7Fu;  // roles go up to 96
+    {
+      const NxPackImage& first_img = pack->images[inst.first_image];
+      g_inst_left[i] = static_cast<float>(inst.x - static_cast<int>(first_img.origin_x));
+      g_inst_w[i] = static_cast<float>(first_img.width);
+    }
     g_door_pos[i] = static_cast<float>(g_instance_frame_idx[i]);
     g_door_target[i] = g_door_pos[i];
     if (inst.speed_milli != 0)
@@ -1376,7 +1644,18 @@ extern "C" int nx_gfx_init(NxPack* pack)
       nx_logf("gfx: role %u at %u frames, first image %u", g_role[i], frames, inst.first_image);
     total_lists += frames;
   }
-  nx_logf("gfx: %u instance lists, %u animated", total_lists, animated);
+  // obj_freddynosenoise: remember the seven poster noses for a touch.
+  for (unsigned i = 0; i < g_instance_count && g_nose_count < 8; ++i)
+  {
+    const NxPackInstance& inst = pack->instances[i];
+    if (strcmp(pack->images[inst.first_image].name, "spr_freddynoise") == 0)
+    {
+      g_noses[g_nose_count].x = static_cast<float>(inst.x) + 2.5f;
+      g_noses[g_nose_count].y = static_cast<float>(inst.y) + 2.5f;
+      ++g_nose_count;
+    }
+  }
+  nx_logf("gfx: %u instance lists, %u animated, %u noses", total_lists, animated, g_nose_count);
 
   // HUD sprites are drawn at view coordinates, so they never scroll. The
   // jumpscare and ending fill the view: 512x360 in the game.
@@ -1386,7 +1665,7 @@ extern "C" int nx_gfx_init(NxPack* pack)
     return (role >= 11 && role <= 21) || role == R_CAM || (role >= R_AREA0 && role <= 39) ||
            (role >= R_BTN0 && role <= R_BTN0 + AREA_COUNT - 1) ||
            (role >= R_LBL0 && role <= R_LBL0 + AREA_COUNT - 1) ||
-           (role >= R_MENUBG && role <= R_DEADBG) ||
+           (role >= R_MENUBG && role <= R_DEADBG) || role == R_MENUSTATIC ||
            (role >= R_SCARE_MANGLE && role <= R_SCARE_SPRING);
   };
 
@@ -1424,8 +1703,10 @@ extern "C" int nx_gfx_init(NxPack* pack)
   {
     if (!is_hud(g_role[i]))
       continue;
-    // Camera areas and the glitch need their own lists below.
-    if (g_role[i] >= R_AREA0 && g_role[i] <= 39)
+    // Camera areas, Foxy's run and the glitch need their own lists below.
+    // The map (role 37) is a plain HUD sprite and must get a list here.
+    if ((g_role[i] >= R_AREA0 && g_role[i] <= R_AREA0 + AREA_COUNT - 1) ||
+        g_role[i] == R_FOXYRUN || g_role[i] == 38)
       continue;
     const NxPackInstance& inst = pack->instances[i];
     for (unsigned f = 0; f < g_instance_frames[i]; ++f)
@@ -1482,6 +1763,14 @@ extern "C" int nx_gfx_init(NxPack* pack)
     record_quad(off_x, off_y, VIEW_W * scale, VIEW_H * scale, g_black_image, false);
     g_mask_list = g_cmdbuf.finishList();
   }
+  // obj_6am: draw_rectangle with draw_set_alpha(alpha), +0.02 per step.
+  for (unsigned k = 0; k <= 64; ++k)
+  {
+    common_state();
+    record_quad(off_x, off_y, VIEW_W * scale, VIEW_H * scale, g_black_image, false,
+                static_cast<float>(k) / 64.0f);
+    g_fade_lists[k] = g_cmdbuf.finishList();
+  }
   for (unsigned slot = 0; slot < 3; ++slot)
     for (unsigned d = 0; d < 10; ++d)
     {
@@ -1534,10 +1823,22 @@ extern "C" int nx_gfx_init(NxPack* pack)
   {
     common_state();
     g_cmdbuf.setViewports(0, {{0, 0, FB_WIDTH, FB_HEIGHT, 0.0f, 1.0f}});
+    g_cmdbuf.bindTextures(DkStage_Fragment, 0, dkMakeTextureHandle(g_black_image, 0));
+    g_cmdbuf.bindVtxBuffer(0, data_gpu + CURSOR_BORDER_OFF, sizeof(QUAD));
+    g_cmdbuf.draw(DkPrimitive_Quads, 4, 1, 0, 0);
     g_cmdbuf.bindTextures(DkStage_Fragment, 0, dkMakeTextureHandle(g_white_image, 0));
     g_cmdbuf.bindVtxBuffer(0, data_gpu + CURSOR_VERT_OFF, sizeof(QUAD));
     g_cmdbuf.draw(DkPrimitive_Quads, 4, 1, 0, 0);
     g_cursor_list = g_cmdbuf.finishList();
+  }
+
+  // Menu night indicator: a small white bar left of the selected label.
+  for (unsigned s = 0; s < 5; ++s)
+  {
+    common_state();
+    record_quad(off_x, off_y + (224.0f + 16.0f * s + 20.0f) * scale,
+                6.0f * scale, 10.0f * scale, g_white_image, false);
+    g_menu_sel_lists[s] = g_cmdbuf.finishList();
   }
 
   // Nights 3..5 only: off until start_night turns them on.
@@ -1746,6 +2047,7 @@ extern "C" int nx_gfx_init(NxPack* pack)
   g_spring.active = true;
   g_spring.room = 5;
   g_spring_room = 5;
+  g_spring.movetime = 999999;  // keep the test on the camera
   camera_open();
   g_mon.foreground = true;
   g_mon.image_index = 10.2f;
@@ -1754,6 +2056,33 @@ extern "C" int nx_gfx_init(NxPack* pack)
 #elif FNIA_AUTO_TEST == 30
   // test: the demo complete ending screen
   g_scene = SC_ENDING;
+#elif FNIA_AUTO_TEST == 31
+  // test: the 6 AM fade at half alpha, the clock at 6 AM
+  g_scene = SC_NIGHT;
+  g_state = ST_SIXAM;
+  g_state_timer = 100;
+  g_6am_frame = 10;
+  g_6am_alpha = 0.5f;
+#elif FNIA_AUTO_TEST == 32
+  // test: night 4, Golden Freddy waits in the office (obj_office_goldenfreddy)
+  g_scene = SC_NIGHT;
+  g_night = 4;
+  g_golden.active = true;
+  g_golden.room = 3;
+  g_golden_room = 3;
+  g_golden.movetime = 999999;
+  g_bonnie.movetime = 999999;
+  g_chica.movetime = 999999;
+  g_foxy.movetime = 999999;
+#elif FNIA_AUTO_TEST == 33
+  // test: night 1, L opens the monitor, L again closes it
+  g_scene = SC_NIGHT;
+  g_night = 1;
+#elif FNIA_AUTO_TEST == 34
+  // test: Chica jumpscare with its own sound and the looping static
+  g_scene = SC_NIGHT;
+  g_night = 1;
+  start_jumpscare(20);
 #endif
 
   nx_log("gfx: init ok");
@@ -1780,11 +2109,14 @@ extern "C" void nx_gfx_frame(void)
       step_scene();
     else
     {
-    // obj_slidingmovement: the view pans with the mouse. The left stick does
+    // obj_slidingmovement: the view pans with the mouse. The right stick does
     // the same here. It stops while a jumpscare exists.
     if (g_state != ST_JUMPSCARE && g_state != ST_INTERRUPTED && !g_mon.up)
     {
-      const float sx = nx_stick_x();
+      // The right stick pans; the left stick also works, so either hand can
+      // move the view.
+      const float rx = nx_stick_rx();
+      const float sx = fabsf(rx) > 0.01f ? rx : nx_stick_x();
       if (sx > 0.5f)
         g_slide += 20.0f;
       else if (sx < -0.5f)
@@ -1803,7 +2135,12 @@ extern "C" void nx_gfx_frame(void)
       g_cam_index = idx;
     }
 
-    u64 keys = g_state == ST_PLAY ? nx_buttons() : 0;
+    // Read the pad every night step. A press made during the jumpscare or
+    // the blackout must not stay latched and become a click on the next
+    // screen (the original reads a fresh mouse click).
+    u64 keys = nx_buttons();
+    if (g_state != ST_PLAY)
+      keys = 0;
 #ifdef FNIA_AUTO_TEST
     // Test build only: press the light buttons on a timer.
 #if FNIA_AUTO_TEST < 18
@@ -1816,75 +2153,131 @@ extern "C" void nx_gfx_frame(void)
     if (test_step == 50)
       keys |= HidNpadButton_X;  // close the vent once and keep it closed
 #endif
+#if FNIA_AUTO_TEST == 33
+    // test: L opens the monitor, L again closes it
+    static unsigned t33 = 0;
+    if (++t33 == 30 || t33 == 600)
+      keys |= HidNpadButton_L;
+#endif
 #endif
     // obj_buttons_doors, obj_buttons_light and obj_button_vent exit while
     // obj_camera exists.
-    const bool buttons_live = !g_mon.up;
-    // Down arrow (key 40) pulls the monitor up, or down again.
-    if (keys & HidNpadButton_Down)
+    // obj_power destroys the buttons when the power runs out, so the office
+    // buttons only work in the play state.
+    const bool buttons_live = !g_mon.up && g_state == ST_PLAY;
+    // L pulls the monitor up, or down again.
+    if (keys & HidNpadButton_L)
     {
       if (g_mon.up)
         camera_close();
       else if (g_state == ST_PLAY)
         camera_open();
     }
-    // A and B are the light buttons; a light turns the other one off.
-    if (buttons_live && (keys & HidNpadButton_A))
+    // B is the light button on the side in view; a light turns the other off.
+    int light_side = -1;
+    if (buttons_live && (keys & HidNpadButton_B))
     {
-      // obj_buttons_light: an animatronic at the door (myroom 6) blocks it.
-      if (g_bonnie.room == 6)
-        nx_log("gfx: left light blocked");  // snd_error
+      if (button_in_view(7))
+        light_side = 0;
+      else if (button_in_view(8))
+        light_side = 1;
+      else
+        nx_log("gfx: light button off screen");
+    }
+    if (light_side == 0)
+    {
+      // An animatronic at the door (myroom 6) blocks it.
+      if (g_bonnie.room == 6 || g_spring.room == 5)
+      {
+        nx_snd_play("snd_error");
+        nx_log("gfx: left light blocked");
+      }
       else
       {
         g_light[0] = !g_light[0];
         if (g_light[0])
+        {
           g_light[1] = false;
+          // obj_buttons_light2: the door scare sound plays once per night.
+          if ((g_bonnie.room == 5 || g_spring.room == 4) && g_left_doorscare_sound)
+          {
+            nx_snd_play("snd_doorscare");
+            g_left_doorscare_sound = false;
+          }
+          nx_snd_loop("snd_lights");
+        }
+        else
+          nx_snd_stop("snd_lights");
         g_poweruse += g_light[0] ? 1 : -1;
         nx_logf("gfx: left light %d", g_light[0] ? 1 : 0);
       }
     }
-    if (buttons_live && (keys & HidNpadButton_B))
+    if (light_side == 1)
     {
       // Chica or Mangle at the right door blocks the right light.
       if (g_chica.room == 6 || g_mangle_room == 6)
-        nx_log("gfx: right light blocked");  // snd_error
+      {
+        nx_snd_play("snd_error");
+        nx_log("gfx: right light blocked");
+      }
       else
       {
         g_light[1] = !g_light[1];
         if (g_light[1])
+        {
           g_light[0] = false;
+          if ((g_chica.room == 5 || g_mangle_room == 5) && g_right_doorscare_sound)
+          {
+            nx_snd_play("snd_doorscare");
+            g_right_doorscare_sound = false;
+          }
+          nx_snd_loop("snd_lights");
+        }
+        else
+          nx_snd_stop("snd_lights");
         g_poweruse += g_light[1] ? 1 : -1;
         nx_logf("gfx: right light %d", g_light[1] ? 1 : 0);
       }
     }
-    // The monitor cursor is the mouse pointer of the original game.
+    // The camera map has no pointer in the port: a push of the left stick
+    // clicks the nearest camera in that direction.
     if (g_mon.up && g_mon.foreground)
+      camera_cycle(nx_stick_x(), nx_stick_y());
+    // obj_freddynosenoise: a touch near a poster nose plays the beep. The
+    // original needs the mouse on a 5x5 sprite; 16 px around it is a finger.
     {
-      g_mon.cursor_x += nx_stick_x() * 8.0f;
-      g_mon.cursor_y -= nx_stick_y() * 8.0f;
-      if (g_mon.cursor_x < 0.0f)
-        g_mon.cursor_x = 0.0f;
-      if (g_mon.cursor_x > VIEW_W - 1.0f)
-        g_mon.cursor_x = VIEW_W - 1.0f;
-      if (g_mon.cursor_y < 0.0f)
-        g_mon.cursor_y = 0.0f;
-      if (g_mon.cursor_y > VIEW_H - 1.0f)
-        g_mon.cursor_y = VIEW_H - 1.0f;
-      if (keys & HidNpadButton_A)
-        camera_click();
+      int tx = 0, ty = 0;
+      if (g_state == ST_PLAY && nx_touch(&tx, &ty))
+      {
+        if (!g_mon.up)
+        {
+          const float vx = (tx - g_off_x) / g_scale + g_cam;
+          const float vy = (ty - g_off_y) / g_scale;
+          for (unsigned n = 0; n < g_nose_count; ++n)
+            if (fabsf(vx - g_noses[n].x) <= 16.0f && fabsf(vy - g_noses[n].y) <= 16.0f)
+            {
+              nx_snd_play("snd_freddybeepposter");
+              nx_log("gfx: freddy poster");
+              break;
+            }
+        }
+      }
     }
-    if (keys & (HidNpadButton_L | HidNpadButton_R | HidNpadButton_X))
+    // A is the door button on the side in view; X is the vent button.
+    int door_side = -1;
+    if (buttons_live && (keys & HidNpadButton_A))
     {
-      g_light[0] = false;
-      g_light[1] = false;
+      if (button_in_view(3))
+        door_side = 0;
+      else if (button_in_view(4))
+        door_side = 1;
     }
-    // L closes/opens the left door, R the right door (obj_doors buttons).
     for (unsigned i = 0; i < g_instance_count; ++i)
     {
       const unsigned role = g_role[i];
       if (buttons_live &&
-          ((role == 1 && (keys & HidNpadButton_L)) || (role == 2 && (keys & HidNpadButton_R)) ||
-           (role == 9 && (keys & HidNpadButton_X))))
+          ((role == 1 && door_side == 0) || (role == 2 && door_side == 1) ||
+           (role == 9 && (keys & HidNpadButton_X) && button_in_view(9))))
       {
         // obj_buttons_doors only closes a door that is fully open, and only
         // opens one that is fully closed.
@@ -1915,6 +2308,9 @@ extern "C" void nx_gfx_frame(void)
           else
             g_right_can_open = false;
         }
+        // obj_buttons_doors and obj_button_vent set both light globals to 0.
+        g_light[0] = false;
+        g_light[1] = false;
         // obj_door_vent clamps at image_index 8, the side doors at their last frame.
         const float closed = role == 9 ? 8.0f
                                        : static_cast<float>(g_instance_frames[i] ? g_instance_frames[i] - 1 : 0);
@@ -1924,6 +2320,7 @@ extern "C" void nx_gfx_frame(void)
           g_door_target[i] = g_right_door_closed ? closed : 0.0f;
         else
           g_door_target[i] = g_door_target[i] > 0.0f ? 0.0f : closed;
+        nx_snd_play("snd_door");
         g_poweruse += g_door_target[i] > 0.0f ? 1 : -1;
         nx_logf("gfx: door %u target %d", role, static_cast<int>(g_door_target[i]));
         if (role == 9)
@@ -2111,6 +2508,13 @@ extern "C" void nx_gfx_frame(void)
       g_state = ST_SIXAM;
       g_state_timer = 0;
       g_6am_frame = 0;
+      g_6am_alpha = 0.0f;
+      g_mon.up = false;  // obj_6am deactivates every other object
+      g_mon.foreground = false;
+      g_mon.pull = false;
+      // obj_6am Create: stop_all, play snd_6am, fade in from black.
+      nx_snd_stop_all();
+      nx_snd_play("snd_6am");
       nx_log("gfx: 6am");
     }
 
@@ -2123,6 +2527,17 @@ extern "C" void nx_gfx_frame(void)
       g_door_speed = 0.4f;  // obj_powerout: with obj_doors image_speed = -0.4
       g_light[0] = false;
       g_light[1] = false;
+      // obj_powerout Create, and obj_camera pulling the monitor down.
+      nx_snd_play("snd_powerdown");
+      nx_snd_play("snd_breathing");
+      nx_snd_stop("snd_energy");
+      nx_snd_stop("snd_ambience");
+      nx_snd_stop("snd_lights");
+      if (g_mon.up && g_mon.foreground)
+      {
+        g_mon.pull = true;
+        g_mon.image_index = 10.2f;
+      }
       for (unsigned i = 0; i < g_instance_count; ++i)
         if (g_role[i] == 1 || g_role[i] == 2 || g_role[i] == 9)
           g_door_target[i] = 0.0f;
@@ -2141,6 +2556,9 @@ extern "C" void nx_gfx_frame(void)
       {
         g_powerout_frame = 1;
         g_flicker = 0;
+        // obj_powerout alarm[0]: the music box girl laughs.
+        if (!nx_snd_playing("snd_menumusic"))
+          nx_snd_play("snd_menumusic");
       }
       else if (g_state_timer > 700 && g_state_timer < 900)
       {
@@ -2151,44 +2569,56 @@ extern "C" void nx_gfx_frame(void)
         }
       }
       else if (g_state_timer == 900)
+      {
         g_powerout_frame = 2;
+        nx_snd_stop("snd_toreadormarch");
+      }
       else if (g_state_timer > 1150)
       {
-        g_state = ST_JUMPSCARE;
-        g_state_timer = 0;
-        g_jump_frame = 0;
-        nx_log("gfx: jumpscare");
+        // obj_powerout alarm[3]: instance_create(..., obj_jumpscare) with
+        // spr_jumpscare_freddy. Its Create stops the sounds and plays the
+        // scream, and alarm[2] = 180 gives the scare its length.
+        start_jumpscare(17);
       }
     }
     else if (g_state == ST_JUMPSCARE)
     {
       ++g_state_timer;
-      g_jump_frame = g_state_timer / 2;
+      // obj_jumpscare: the scare sprites loop at image_speed 0.5. The step
+      // only switches to spr_interrupted for unknown sprites (a < 1); the
+      // normal scares loop until alarm[2] = 180 goes to room 6.
+      if (g_scare_frames > 0)
+        g_jump_frame = (g_state_timer / 2) % g_scare_frames;
+      else
+        g_jump_frame = 0;
 #if FNIA_AUTO_TEST == 6 || FNIA_AUTO_TEST == 9 || FNIA_AUTO_TEST == 13 || FNIA_AUTO_TEST == 16
       g_jump_frame = FNIA_AUTO_TEST == 6 ? 8 : 4;  // test: hold a jumpscare frame
 #else
-      if (g_jump_frame >= g_scare_frames)
+      if (g_state_timer >= 180)
       {
-        // obj_jumpscare: image_index > 10.2 -> sprite_index = spr_interrupted.
-        // alarm[2] = 180 still runs; when it fires the game goes to room 6.
-        g_intr_left = g_state_timer < 180 ? 180 - g_state_timer : 1;
-        g_state = ST_INTERRUPTED;
-        g_state_timer = 0;
-        g_intr_frame = 0;
-        nx_log("gfx: interrupted");
+        // obj_jumpscare alarm[2]: room 6, rm_gameover. Its two
+        // obj_stopaphonecall objects clear the calls and the music.
+        g_scene = SC_GAMEOVER;
+        g_scene_timer = 0;
+        stop_calls_and_music();
+        nx_log("gfx: game over");
       }
 #endif
     }
     else if (g_state == ST_INTERRUPTED)
     {
       ++g_state_timer;
-      if (g_state_timer % 2 == 0 && g_intr_frame < 5)
-        ++g_intr_frame;
+      // spr_interrupted has 6 frames and keeps looping at image_speed 0.5
+      // until alarm[2] fires.
+      if (g_state_timer % 2 == 0)
+        g_intr_frame = (g_intr_frame + 1) % 6;
       if (g_intr_left && --g_intr_left == 0)
       {
-        // obj_jumpscare alarm[2]: room 6, rm_gameover.
+        // obj_jumpscare alarm[2]: room 6, rm_gameover. Its two
+        // obj_stopaphonecall objects clear the calls and the music.
         g_scene = SC_GAMEOVER;
         g_scene_timer = 0;
+        stop_calls_and_music();
         nx_log("gfx: game over");
       }
     }
@@ -2198,6 +2628,14 @@ extern "C" void nx_gfx_frame(void)
       ++g_state_timer;
       if (g_state_timer % 6 == 0 && g_6am_frame < 10)
         ++g_6am_frame;
+      // obj_6am Step: alpha += 0.02, the black screen fades in.
+      g_6am_alpha += 0.02f;
+      if (g_6am_alpha > 1.0f)
+        g_6am_alpha = 1.0f;
+#if FNIA_AUTO_TEST == 31
+      g_6am_alpha = 0.5f;  // test: hold the half-black frame
+      g_state_timer = 100;
+#endif
       if (g_state_timer >= 300)
       {
         // obj_6am alarm[1] = 300: savegame and restart_game, which goes back to
@@ -2205,14 +2643,19 @@ extern "C" void nx_gfx_frame(void)
         // demo complete screen.
         if (g_night >= 5)
         {
+          // rm_comeplete: obj_endingmusic stops the menu music and loops the
+          // ending music.
           g_scene = SC_ENDING;
           g_scene_timer = 0;
+          stop_calls_and_music();
+          nx_snd_loop("snd_endingmusic");
           nx_log("gfx: ending");
         }
         else
         {
           g_scene = SC_DISCLAIMER;
           g_scene_timer = 0;
+          stop_calls_and_music();
           nx_log("gfx: 6am restart");
         }
       }
@@ -2283,30 +2726,36 @@ extern "C" void nx_gfx_frame(void)
   {
     struct AV
     {
-      float x, y, u, v;
+      float x, y, u, v, a;
     };
     unsigned char* base = static_cast<unsigned char*>(dkMemBlockGetCpuAddr(g_data_mem));
     AV* area = reinterpret_cast<AV*>(base + AREA_VERT_OFF);
     const float u0 = (184.0f + g_mon.offset) / AREA_W;
     const float us = VIEW_W / AREA_W;
-    area[0] = {-1.0f, -1.0f, u0, 1.0f};
-    area[1] = {1.0f, -1.0f, u0 + us, 1.0f};
-    area[2] = {1.0f, 1.0f, u0 + us, 0.0f};
-    area[3] = {-1.0f, 1.0f, u0, 0.0f};
+    area[0] = {-1.0f, -1.0f, u0, 1.0f, 1.0f};
+    area[1] = {1.0f, -1.0f, u0 + us, 1.0f, 1.0f};
+    area[2] = {1.0f, 1.0f, u0 + us, 0.0f, 1.0f};
+    area[3] = {-1.0f, 1.0f, u0, 0.0f, 1.0f};
     AV* cur = reinterpret_cast<AV*>(base + CURSOR_VERT_OFF);
-    const float cx = g_scene == SC_NIGHT ? g_mon.cursor_x : g_cursor_x;
-    const float cy = g_scene == SC_NIGHT ? g_mon.cursor_y : g_cursor_y;
+    AV* border = reinterpret_cast<AV*>(base + CURSOR_BORDER_OFF);
+    const float cx = g_cursor_x;
+    const float cy = g_cursor_y;
     const float px = g_off_x + cx * g_scale;
     const float py = g_off_y + cy * g_scale;
-    const float size = 5.0f;
-    const float x0 = px / FB_WIDTH * 2.0f - 1.0f;
-    const float x1 = (px + size) / FB_WIDTH * 2.0f - 1.0f;
-    const float y0 = 1.0f - py / FB_HEIGHT * 2.0f;
-    const float y1 = 1.0f - (py + size) / FB_HEIGHT * 2.0f;
-    cur[0] = {x0, y1, 0.0f, 1.0f};
-    cur[1] = {x1, y1, 1.0f, 1.0f};
-    cur[2] = {x1, y0, 1.0f, 0.0f};
-    cur[3] = {x0, y0, 0.0f, 0.0f};
+    // A 14 px white square with a 2 px black border, so the pointer is easy
+    // to see on the dark menu art.
+    auto set_quad = [](AV* q, float x, float y, float w, float h) {
+      const float x0 = x / FB_WIDTH * 2.0f - 1.0f;
+      const float x1 = (x + w) / FB_WIDTH * 2.0f - 1.0f;
+      const float y0 = 1.0f - y / FB_HEIGHT * 2.0f;
+      const float y1 = 1.0f - (y + h) / FB_HEIGHT * 2.0f;
+      q[0] = {x0, y1, 0.0f, 1.0f, 1.0f};
+      q[1] = {x1, y1, 1.0f, 1.0f, 1.0f};
+      q[2] = {x1, y0, 1.0f, 0.0f, 1.0f};
+      q[3] = {x0, y0, 0.0f, 0.0f, 1.0f};
+    };
+    set_quad(border, px - 2.0f, py - 2.0f, 18.0f, 18.0f);
+    set_quad(cur, px, py, 14.0f, 14.0f);
   }
 
   // Menu screens: one backdrop plus its buttons, and the mouse cursor.
@@ -2322,7 +2771,7 @@ extern "C" void nx_gfx_frame(void)
       {
         case SC_DISCLAIMER: want = role == R_DISCBG || role == R_WARNBTN; break;
         case SC_WARNING: want = role == R_WARNBG || role == R_MENUBTN; break;
-        case SC_MENU: want = role >= R_MENUBG && role <= R_NIGHT5; break;
+        case SC_MENU: want = (role >= R_MENUBG && role <= R_NIGHT5) || role == R_MENUSTATIC; break;
         case SC_NEWSPAPER: want = role == R_NEWSBG || role == R_CONTINUE; break;
         case SC_GAMEOVER: want = role == R_DEADBG || role == R_CONTINUE; break;
         case SC_ENDING: want = role == R_ENDING; break;
@@ -2335,7 +2784,8 @@ extern "C" void nx_gfx_frame(void)
         f = 0;
       g_queue.submitCommands(g_instance_lists[i][f]);
     }
-    g_queue.submitCommands(g_cursor_list);
+    if (g_scene == SC_MENU)
+      g_queue.submitCommands(g_menu_sel_lists[g_menu_sel]);
     g_queue.presentImage(g_swapchain, slot);
     if (frames == 0)
       nx_log("gfx: frame 1 presented");
@@ -2351,8 +2801,12 @@ extern "C" void nx_gfx_frame(void)
     const unsigned role = g_role[i];
     if ((role >= 11 && role <= 13) || (role >= 15 && role <= 67))
       continue;  // HUD pass below
-    if (role >= R_MENUBG && role <= R_ENDING)
+    if ((role >= R_MENUBG && role <= R_ENDING) || role == R_MENUSTATIC)
       continue;  // menu, newspaper, game over and ending art
+    // obj_office_goldenfreddy Draw: only while Golden Freddy waits in the room
+    // on the right, at 0,0, the full 800-wide office.
+    if (role == R_OFFICE_GOLDEN && (g_golden.room != 3 || g_state != ST_PLAY))
+      continue;
     // obj_controller Draw: the lit hallway, or the animatronic at the door.
     if (role == 5 && (!g_light[0] || g_bonnie.room == 5))
       continue;
@@ -2373,6 +2827,15 @@ extern "C" void nx_gfx_frame(void)
   }
   if (g_mask_list && (g_state == ST_JUMPSCARE || g_state == ST_INTERRUPTED))
     g_queue.submitCommands(g_mask_list);
+  // obj_6am Draw: the black rectangle fades the room to black. The clock is
+  // drawn after it, in the HUD pass.
+  if (g_state == ST_SIXAM)
+  {
+    unsigned k = static_cast<unsigned>(g_6am_alpha * 64.0f + 0.5f);
+    if (k > 64)
+      k = 64;
+    g_queue.submitCommands(g_fade_lists[k]);
+  }
   // obj_camera Draw: the area image, then the monitor frame, the map, the
   // camera buttons and finally the glitch. (The 0.2 static layer is skipped:
   // the port has no blending.)
@@ -2421,7 +2884,6 @@ extern "C" void nx_gfx_frame(void)
         f = 4;
       g_queue.submitCommands(g_glitch_lists[f]);
     }
-    g_queue.submitCommands(g_cursor_list);
   }
 
   for (unsigned i = 0; i < g_instance_count; ++i)

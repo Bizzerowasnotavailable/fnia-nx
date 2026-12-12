@@ -24,7 +24,8 @@ void nx_error_screen(int code)
   printf("21     pack.bin has no FNIA magic\n");
   printf("22     pack.bin has a bad version or count\n");
   printf("23     not enough memory\n");
-  printf("24     pack.bin is too short or has a bad image\n\n");
+  printf("24     pack.bin is too short or has a bad image\n");
+  printf("25     pack.bin image will not inflate\n\n");
   printf("1 device  2 framebuffer memory  3 swapchain  4 command memory\n");
   printf("5 command buffer  6 queue  7 data memory  8 shader memory\n");
   printf("9 texture memory  11 texture pixel check  12 too many images\n");

@@ -15,9 +15,12 @@ extern "C" {
     fn nx_error_screen(code: i32);
     fn nx_log(msg: *const u8);
     fn nx_log_reset();
+    fn nx_snd_open(path: *const u8) -> i32;
+    fn nx_snd_exit();
 }
 
 const PACK_PATH: &[u8] = b"sdmc:/switch/fnia_nx/pack.bin\0";
+const SND_PATH: &[u8] = b"sdmc:/switch/fnia_nx/snd.bin\0";
 
 fn log(line: &'static [u8]) {
     unsafe { nx_log(line.as_ptr()) };
@@ -27,6 +30,9 @@ fn log(line: &'static [u8]) {
 pub extern "C" fn nx_main() -> i32 {
     unsafe { nx_log_reset() };
     log(b"start\0");
+
+    // Sound is optional: a missing snd.bin leaves the game silent.
+    unsafe { nx_snd_open(SND_PATH.as_ptr()) };
 
     let mut error: i32 = 0;
     let pack = unsafe { nx_pack_open(PACK_PATH.as_ptr(), &mut error) };
@@ -48,6 +54,7 @@ pub extern "C" fn nx_main() -> i32 {
         unsafe { nx_gfx_frame() };
     }
     log(b"quit pressed\0");
+    unsafe { nx_snd_exit() };
     unsafe { nx_gfx_exit() };
     unsafe { nx_pack_close(pack) };
     0
@@ -55,6 +62,7 @@ pub extern "C" fn nx_main() -> i32 {
 
 #[panic_handler]
 fn panic(_info: &core::panic::PanicInfo) -> ! {
+    unsafe { nx_snd_exit() };
     unsafe { nx_gfx_exit() };
     loop {}
 }

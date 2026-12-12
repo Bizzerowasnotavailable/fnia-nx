@@ -99,7 +99,7 @@ NxPack *nx_pack_open(const char *path, int *error)
     *error = 21;
     return NULL;
   }
-  if (read_u32(data + 4) != 5)
+  if (read_u32(data + 4) != 6)
   {
     free(data);
     *error = 22;  // wrong pack version
@@ -117,7 +117,7 @@ NxPack *nx_pack_open(const char *path, int *error)
     *error = 22;
     return NULL;
   }
-  const size_t table = 24 + (size_t)count * 64 + (size_t)inst_count * 32;
+  const size_t table = 24 + (size_t)count * 68 + (size_t)inst_count * 32;
   if ((size_t)size < table)
   {
     free(data);
@@ -140,12 +140,14 @@ NxPack *nx_pack_open(const char *path, int *error)
 
   for (unsigned i = 0; i < count; ++i)
   {
-    const unsigned char *rec = data + 24 + i * 64;
+    const unsigned char *rec = data + 24 + i * 68;
     unsigned w = read_u32(rec + 44);
     unsigned h = read_u32(rec + 48);
     unsigned off = read_u32(rec + 52);
+    unsigned csize = read_u32(rec + 56);
+    const size_t stored = csize ? csize : (size_t)w * h * 4;
     if (w == 0 || h == 0 || w > 4096 || h > 4096 ||
-        (size_t)off + (size_t)w * h * 4 > (size_t)size)
+        (size_t)off + stored > (size_t)size)
     {
       free(pack);
       free(images);
@@ -158,12 +160,13 @@ NxPack *nx_pack_open(const char *path, int *error)
     images[i].name[43] = 0;
     images[i].width = w;
     images[i].height = h;
-    images[i].origin_x = read_u32(rec + 56);
-    images[i].origin_y = read_u32(rec + 60);
+    images[i].origin_x = read_u32(rec + 60);
+    images[i].origin_y = read_u32(rec + 64);
+    images[i].compressed_size = csize;
     images[i].pixels = data + off;
   }
 
-  const unsigned char *inst = data + 24 + count * 64;
+  const unsigned char *inst = data + 24 + count * 68;
   for (unsigned i = 0; i < inst_count; ++i)
   {
     const unsigned char *rec = inst + i * 32;
@@ -212,6 +215,32 @@ void nx_pack_close(NxPack *pack)
 // between two steps is not lost.
 static u64 g_pressed = 0;
 
+// Touch screen: a tap is a mouse click. The state is latched until the logic
+// consumes it, and only the first frame of a touch counts.
+static int g_touch_ready = 0;
+static int g_touch_down = 0;
+static int g_touch_latch = 0;
+static int g_touch_x = 0, g_touch_y = 0;
+
+static void poll_touch(void)
+{
+  if (!g_touch_ready)
+  {
+    hidInitializeTouchScreen();
+    g_touch_ready = 1;
+  }
+  HidTouchScreenState st;
+  size_t n = hidGetTouchScreenStates(&st, 1);
+  const int down = n > 0 && st.count > 0;
+  if (down && !g_touch_down)
+  {
+    g_touch_x = (int)st.touches[0].x;
+    g_touch_y = (int)st.touches[0].y;
+    g_touch_latch = 1;
+  }
+  g_touch_down = down;
+}
+
 static void poll_pad(void)
 {
   if (!g_pad_ready)
@@ -222,6 +251,18 @@ static void poll_pad(void)
   }
   padUpdate(&g_pad);
   g_pressed |= padGetButtonsDown(&g_pad);
+  poll_touch();
+}
+
+// 1 when a new touch is waiting; gives its 1280x720 position.
+int nx_touch(int* x, int* y)
+{
+  if (!g_touch_latch)
+    return 0;
+  g_touch_latch = 0;
+  *x = g_touch_x;
+  *y = g_touch_y;
+  return 1;
 }
 
 // Left stick X, -1 (left) .. 1 (right). Used to pan the view like the mouse
@@ -240,6 +281,14 @@ float nx_stick_y(void)
   if (!g_pad_ready)
     return 0.0f;
   return padGetStickPos(&g_pad, 0).y;
+}
+
+// Right stick X, -1 (left) .. 1 (right). Pans the office view.
+float nx_stick_rx(void)
+{
+  if (!g_pad_ready)
+    return 0.0f;
+  return padGetStickPos(&g_pad, 1).x;
 }
 
 // Buttons pressed since the last call; clears the latch.

@@ -237,17 +237,47 @@ the cursor and A for it.
 - `rm_menu`: `back_menu`, `obj_newgame` (`spr_newgame` at -48,224),
   `obj_night2`..`5` (`spr_night2`..`5` at -48,240..288),
   `obj_fullscreenbutton` (`spr_fullscreen` at -16,192), `obj_menustatic`
-  (a 6-frame noise overlay at 12% alpha) and `obj_menumusic`.
-  The buttons hang 48 pixels off the left edge, so the game itself clips their
-  first 48 pixels.
+  (a 6-frame noise sprite at depth 0, created last, so it draws over the
+  buttons; its transparency is in the art, not `image_alpha`) and
+  `obj_menumusic`. The buttons hang 48 pixels off the left edge, so the game
+  itself clips their first 48 pixels.
 - `rm_newspaperintro`: `bg_newspaperintro` (HELP WANTED) and
   `obj_skipnewspaper` (`spr_continue` at 336,320). `obj_newspaperskip`
   alarm[0] = 560 steps jumps to room 0 on its own; a click does the same.
 - `rm_gameover`: `bg_gameover` (Night Guard killed!), `obj_skipgameover`
   (`spr_continue` at 336,320, action_restart_game) and
-  `obj_gameoverfadetomenu` (alarm[0] = 600, then room 2).
+  `obj_gameoverfadetomenu` (alarm[0] = 600, then room 2). The CONTINUE button
+  restarts the game at `rm_disclaimer`, so it shows the two disclaimer screens.
+  The 600-step alarm goes to the menu. The port reads and drops pad presses in
+  the non-play states, so a press made during a scare does not count as a
+  click on the newspaper.
 - `rm_comeplete`: ending art.
 - Phone calls: `obj_phonecall1`..`5`, stopped by `obj_stopaphonecall`.
+
+## Sound
+
+32 WAV files. The play-sound actions store the sound table index, and the table
+has four empty slots at the start (deleted sounds). An action index of 19 is
+list entry 15, `snd_phonecall1`. The `snd_*` names in the GML are the reliable
+part; the port looks up sounds by name.
+
+| Sound | Where |
+| --- | --- |
+| `snd_ambience`, `snd_energy` | `obj_controller*` Create: both loop |
+| `snd_phonecall1`..`5` | `obj_phonecall1`..`5` Create: one per night |
+| `snd_monitorup`, `snd_monitordown`, `snd_energy` | `obj_camera` Create and keypress 40 |
+| `snd_cameraswap` | every `obj_mapcamera*` click |
+| `snd_static` | animatronic moves and camera breaks |
+| `snd_door`, `snd_doorscare` | door buttons, light buttons |
+| `snd_lights`, `snd_error` | light loop and blocked light |
+| `snd_foxyrunning` | `obj_foxyrunning` Create |
+| `snd_scream`, `snd_*jumpscare`, `snd_goldenfreddy_death` | scares |
+| `snd_powerdown`, `snd_breathing`, `snd_menumusic` | `obj_powerout` |
+| `snd_6am` | `obj_6am` Create, after `sound_stop_all` |
+| `snd_menumusic`, `snd_endingmusic` | menu and ending rooms, looped |
+| `snd_toreadormarch` | only stopped by `obj_powerout`, never started |
+| `snd_foxydoormoan` | `obj_foxy` alarm[2] starts and stops it at once |
+| `snd_freddybeepposter` | `obj_freddynosenoise` left click (poster) |
 
 ## Gaps and deviations
 
@@ -255,13 +285,15 @@ the cursor and A for it.
   (the monitor sliding up), `spr_logo`, `spr_power` are among them. The game
   still runs because GameMaker draws nothing for a missing sprite; the monitor
   appears after `image_index > 10.2` with no art in between.
-- The port has no alpha blending (Eden drew black frames with it), so the
-  `image_alpha = 0.2` static layer of the monitor and the Golden Freddy fade are
-  not shown yet.
-- No sound yet. 32 WAV files are extracted and ready. The menu music and the
-  phone calls are silent in the port.
-- All five nights run. The disclaimer, warning, menu, newspaper, game over and
-  ending screens work, and the NIGHT 2..5 buttons start their night. The phone
-  calls, the menu music and the menu noise overlay are not in the port yet.
-- `obj_menustatic` is a 12% noise overlay. The port has no blending, so the
-  menu shows without the noise.
+- `obj_menustatic` has no events: it is a plain sprite object at depth 0. Its
+  noise is in the art's own alpha, and the port draws it over the menu buttons
+  in the same order as `rm_menu` (last instance at depth 0).
+- `obj_office_goldenfreddy` has no sprite; its Draw event draws
+  `spr_office_goldenfreddy` at 0,0 while `obj_goldenfreddy.myroom = 3`. Its
+  `image_alpha` goes up by 0.01, but the Draw event passes alpha 1, so the fade
+  is unused in the game; the port draws it at alpha 1 too.
+- `obj_6am` fades a black rectangle in with `alpha += 0.02` and draws the clock
+  on top at full alpha. The port has one pre-built black quad per 1/64 of
+alpha and picks the right one at draw time.
+- The office has no mouse pointer in the port, so the `obj_freddynosenoise`
+  poster click and the `obj_mutecallbutton` right click have no input yet.

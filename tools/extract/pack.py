@@ -12,14 +12,18 @@ creation code: literal assignments such as `dir = 1` and `image_xscale = -1`
 are applied, because those are fixed values the game sets once at creation.
 
 Pack layout (little endian):
-    "FNIA" | u32 version (5) | u32 image count | u32 instance count
+    "FNIA" | u32 version (6) | u32 image count | u32 instance count
     | u32 room width | u32 room height
-    images, 64 bytes each:
-      char name[44] | u32 width | u32 height | u32 data offset | u32 origin_x | u32 origin_y
+    images, 68 bytes each:
+      char name[44] | u32 width | u32 height | u32 data offset
+      | u32 compressed size (0 = raw) | u32 origin_x | u32 origin_y
     instances, 32 bytes each:
       u32 first image | u32 frame count | i32 x | i32 y | i32 depth
       | u32 flags (bit 0 = mirror) | u32 initial frame | i32 speed in 1/1000
-    then RGBA8 pixels.
+    then the RGBA8 pixels of every image, zlib compressed when that is smaller.
+
+Compression keeps the pack at about 26 MB instead of 194 MB. The runtime
+inflates each image once, while it uploads the textures.
 """
 
 import json
@@ -27,6 +31,7 @@ import os
 import re
 import struct
 import sys
+import zlib
 
 from pack_test import read_png
 
@@ -297,8 +302,21 @@ def main(argv):
         if first is not None:
             instances.append([first, frames, x, y, -300, role << 1, 0, 0])
 
+    # obj_menustatic: the VHS noise over the menu. It is the last instance at
+    # depth 0 in rm_menu, so it also covers the night buttons.
+    static_first, static_frames = sprite_first('spr_menustatic')
+    if static_first is not None:
+        instances.append([static_first, static_frames, 0, 0, -300, 95 << 1, 0, 0])
+
     # rm_comeplete: the demo complete screen (obj_6am5 alarm[3] -> room 9).
     screen_bg(87, 'bg_democomeplete')
+
+    # obj_office_goldenfreddy Draw: spr_office_goldenfreddy at 0,0 while
+    # obj_goldenfreddy waits in the office (myroom 3).
+    office_golden_first, office_golden_frames = sprite_first('spr_office_goldenfreddy')
+    if office_golden_first is not None:
+        instances.append([office_golden_first, office_golden_frames, 0, 0, -1,
+                          96 << 1, 0, 0])
 
     # Jumpscares of nights 3..5: obj_mangle, obj_goldenfreddy, obj_springbonnie.
     for role, name in ((92, 'spr_jumpscare_mangle'), (93, 'spr_jumpscare_goldenfreddy'),
@@ -319,6 +337,7 @@ def main(argv):
 
     if len(images) > 320:
         raise SystemExit(f'too many images: {len(images)}')
+    # 320 images and 128 instances fit the runtime limits.
 
     # GameMaker draws the highest depth first.
     instances.sort(key=lambda i: -i[4])
@@ -326,33 +345,42 @@ def main(argv):
     blobs = []
     for name, path, width, height, ox, oy in images:
         if path is None:
-            blobs.append(b'\x00\x00\x00\xff' if name == 'black' else b'\xff\xff\xff\xff')
-            continue
-        w, h, rgba = read_png(os.path.join(extracted, path))
-        if (w, h) != (width, height):
-            raise SystemExit(f'{path}: size mismatch {w}x{h} vs {width}x{height}')
-        blobs.append(rgba)
+            blob = b'\x00\x00\x00\xff' if name == 'black' else b'\xff\xff\xff\xff'
+        else:
+            w, h, blob = read_png(os.path.join(extracted, path))
+            if (w, h) != (width, height):
+                raise SystemExit(f'{path}: size mismatch {w}x{h} vs {width}x{height}')
+        packed = zlib.compress(blob, 6)
+        if len(packed) < len(blob):
+            blobs.append((packed, len(packed)))  # compressed size
+        else:
+            blobs.append((blob, 0))  # stored raw
 
     header_size = 24
-    offset = header_size + 64 * len(images) + 32 * len(instances)
+    offset = header_size + 68 * len(images) + 32 * len(instances)
     image_records = []
-    for (name, _, width, height, ox, oy), blob in zip(images, blobs):
-        image_records.append(struct.pack('<44sIIIII', name.encode('ascii', 'replace'),
-                                         width, height, offset, ox, oy))
+    raw_total = 0
+    for (name, _, width, height, ox, oy), (blob, csize) in zip(images, blobs):
+        if csize == 0 and len(blob) != width * height * 4:
+            raise SystemExit(f'{name}: raw image is {len(blob)} bytes, expected {width * height * 4}')
+        image_records.append(struct.pack('<44sIIIIII', name.encode('ascii', 'replace'),
+                                         width, height, offset, csize, ox, oy))
         offset += len(blob)
+        raw_total += width * height * 4
 
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
     with open(out_path, 'wb') as f:
-        f.write(b'FNIA' + struct.pack('<IIIII', 5, len(images), len(instances),
+        f.write(b'FNIA' + struct.pack('<IIIII', 6, len(images), len(instances),
                                       room['width'], room['height']))
         for rec in image_records:
             f.write(rec)
         for inst in instances:
             f.write(struct.pack('<IIiiiIii', *inst))
-        for blob in blobs:
+        for blob, _ in blobs:
             f.write(blob)
 
-    print(f'{room_name}: {len(images)} images, {len(instances)} instances -> {out_path} ({offset} bytes)')
+    print(f'{room_name}: {len(images)} images, {len(instances)} instances -> {out_path} '
+          f'({offset} bytes, {raw_total / 1e6:.1f} MB raw)')
     for name, _, width, height, _, _ in images:
         print(f'  image {width}x{height} {name}')
     for i in instances:

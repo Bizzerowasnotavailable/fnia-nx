@@ -18,6 +18,10 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT="$PWD"
 
+# The NRO name comes from FNIA_NRO_NAME, so the release script can write
+# fnia_nx.nro with the same build.
+NAME="${FNIA_NRO_NAME:-fnia_test}"
+
 # The DEVKITPRO variable on Windows often points at /opt/devkitpro, which is the
 # path inside devkitPro's MSYS2 shell. Accept it only when it really exists.
 if [ -z "${DEVKITPRO:-}" ] || [ ! -d "$DEVKITPRO/libnx" ]; then
@@ -38,7 +42,7 @@ CC="$DEVKITA64/bin/aarch64-none-elf-gcc"
 ELF2NRO="$DEVKITPRO/tools/bin/elf2nro"
 LIB_DIR="$ROOT/runtime/target/switch/release"
 BUILD="$ROOT/build/switch"
-NRO="$ROOT/build/fnia_test.nro"
+NRO="$ROOT/build/$NAME.nro"
 
 mkdir -p "$BUILD"
 
@@ -74,7 +78,7 @@ python "$ROOT/scripts/embed_bin.py" "$BUILD/shaders.h" \
 echo "==> compile C and C++"
 CFLAGS=(-march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE -O2
         -ffunction-sections -fdata-sections -D__SWITCH__
-        -I"$DEVKITPRO/libnx/include" -I"$BUILD")
+        -I"$DEVKITPRO/libnx/include" -I"$DEVKITPRO/portlibs/switch/include" -I"$BUILD")
 # FNIA_AUTO_TEST=1 builds a self-toggling door test instead of pad input.
 if [ "${FNIA_AUTO_TEST:-0}" != "0" ]; then
   CFLAGS+=(-DFNIA_AUTO_TEST=${FNIA_AUTO_TEST})
@@ -83,6 +87,7 @@ fi
 CXX="$DEVKITA64/bin/aarch64-none-elf-g++"
 "$CC" "${CFLAGS[@]}" -c runtime/src/main.c -o "$BUILD/main.o"
 "$CC" "${CFLAGS[@]}" -c runtime/src/stage.c -o "$BUILD/stage.o"
+"$CC" "${CFLAGS[@]}" -c runtime/src/snd.c -o "$BUILD/snd.o"
 "$CXX" "${CFLAGS[@]}" -std=c++17 -fno-rtti -fno-exceptions -c runtime/src/gfx.cpp -o "$BUILD/gfx.o"
 
 echo "==> link"
@@ -96,32 +101,36 @@ CRTN="$("$CC" -print-file-name=crtn.o)"
   -Wl,-pie -Wl,--no-dynamic-linker -Wl,--spare-dynamic-tags=0 -Wl,--gc-sections \
   -Wl,-z,text -Wl,-z,now -Wl,-z,nodynamic-undefined-weak -Wl,-z,pack-relative-relocs \
   -Wl,--build-id=sha1 -Wl,--nx-module-name -Wl,--require-defined=main \
-  -o "$BUILD/fnia_test.elf" \
+  -o "$BUILD/$NAME.elf" \
   "$CRTI" "$CRTBEGIN" \
-  "$BUILD/main.o" "$BUILD/stage.o" "$BUILD/gfx.o" \
-  -L"$DEVKITPRO/libnx/lib" \
-  -Wl,--start-group "$LIB_DIR/libfnia_core.a" -lstdc++ -lgcc -lc -lsysbase -lnx -ldeko3d -lm -Wl,--end-group \
+  "$BUILD/main.o" "$BUILD/stage.o" "$BUILD/snd.o" "$BUILD/gfx.o" \
+  -L"$DEVKITPRO/libnx/lib" -L"$DEVKITPRO/portlibs/switch/lib" \
+  -Wl,--start-group "$LIB_DIR/libfnia_core.a" -lstdc++ -lgcc -lc -lsysbase -lnx -ldeko3d -lz -lm -Wl,--end-group \
   "$CRTEND" "$CRTN"
 
 echo "==> elf2nro"
-TMP_NRO="$ROOT/build/fnia_test.new.nro"
+TMP_NRO="$ROOT/build/$NAME.new.nro"
 rm -f "$TMP_NRO"
-"$ELF2NRO" "$BUILD/fnia_test.elf" "$TMP_NRO"
+if [ -f "$ROOT/build/icon.jpg" ]; then
+  "$ELF2NRO" "$BUILD/$NAME.elf" "$TMP_NRO" --icon="$ROOT/build/icon.jpg"
+else
+  "$ELF2NRO" "$BUILD/$NAME.elf" "$TMP_NRO"
+fi
 
 # Eden keeps the NRO open while the app runs, so the replace can fail.
 if mv -f "$TMP_NRO" "$NRO" 2>/dev/null; then
   :
 else
   NRO="$TMP_NRO"
-  echo "Note: build/fnia_test.nro is in use (Eden running?)."
+  echo "Note: build/$NAME.nro is in use (Eden running?)."
   echo "      This build is $NRO"
 fi
 
 # Stage the SD card files as well, so one folder can be copied.
 SD="$ROOT/build/sd/switch"
 mkdir -p "$SD/fnia_nx"
-cp "$NRO" "$SD/fnia_test.nro"
+cp "$NRO" "$SD/$NAME.nro"
 
 echo
-ls -l "$NRO" "$SD/fnia_test.nro"
+ls -l "$NRO" "$SD/$NAME.nro"
 echo "NRO ready: $NRO"

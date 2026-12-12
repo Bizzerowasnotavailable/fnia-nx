@@ -2,6 +2,113 @@
 
 A log of the work on this project. Newest entry first.
 
+## Sound, blending and a smaller pack, 2026-12-12
+
+Worked through the roadmap in order.
+
+**Sound.** `tools/extract/pack_sound.py` makes `snd.bin`: 32 sounds, mono
+22050 Hz, each with its game volume applied (32.1 MB). `runtime/src/snd.c`
+mixes them into one 48 kHz stereo voice with libnx `audren` and 24 game voices,
+so a sound can overlap itself like `sound_play` does. Every sound call of the
+game objects is wired. The play-sound actions use sound table indices with four
+empty slots at the start, so action index 19 is `snd_phonecall1` (list entry
+15); the names in the GML were the reliable part.
+
+`audren` needs `audrenInitialize`, then `audrvCreate`, a first `audrvUpdate`,
+`audrenStartAudioRenderer`, and only then `audrvVoiceInit`. The channel pool
+counts one channel per voice, so a stereo voice needs `num_voices` of 2 or more.
+Both mistakes cost one test run each.
+
+**Blending.** The port never enabled blending: `DkColorState.blendEnableMask`
+is 0 by default. It now binds a normal `src*a + dst*(1-a)` blend state and the
+shader outputs the texture alpha instead of cutting it. The vertex format has a
+fifth float for alpha, with 65 ready-made quads (0, 1/64 .. 64/64), so
+`draw_set_alpha` needs no uniform. The 6 AM black fade and the menu noise now
+work, and the soft sprite edges look right. The first attempt drew nothing
+because the attribute state still listed two attributes, so the shader read
+alpha 0 and discarded every pixel.
+
+**Pack.** The pack stores every image zlib compressed (194 MB become 16.3 MB),
+and the loader inflates into one 8 MB staging block and copies 8 MB at a time,
+with one GPU wait per batch. 307 waits became 25, so Eden loads the pack in
+seconds. The first compressed pack failed with error 24 because the builder
+wrote the raw size in the compressed-size field.
+
+**Shell objects.** `obj_phonecall1`..`5`, `obj_stopaphonecall`,
+`obj_menumusic`, `obj_menustatic`, `obj_endingmusic`, `obj_endmusic` and
+`obj_office_goldenfreddy` are in. The menu noise is a sprite with its own alpha,
+so it just needed the blend state. Golden Freddy in the office is role 96 at
+0,0, drawn while `myroom = 3`.
+
+**Release and tests.** `scripts/build_release.sh` takes your exe, extracts,
+builds both packs and `fnia_nx.nro`, and writes `build/release/sd`.
+`scripts/test_all.sh` builds, deploys and (with `FNIA_EDEN`) runs and captures
+the automatic tests one by one. `scripts/build_switch.sh` takes
+`FNIA_NRO_NAME`, so both scripts share one build.
+
+The menu buttons lost their text in the first build. A quad is 4 vertices of
+20 bytes after the alpha attribute was added, but the vertex slots were still
+64 bytes apart, so every quad overwrote the next one. The five night buttons
+use the cropped quads, which were the worst hit. The slots are now 0x60 apart,
+and the menu shows FULL SCREEN TOGGLE and NIGHT 1 to NIGHT 5 again.
+
+The room buttons now need to be in view, like the mouse in the original. The
+left buttons sit at x=4 and the right ones at x=748, so the player pans to a
+side before the light or door key does anything. A door button also turns both
+lights off, as its code does.
+
+The office controls now use one key per action: A for the door on the side in
+view, B for that light, X for the vent, L for the monitor, the right stick to
+pan and the left stick for the camera map. The menu pointer is a 14 px square
+with a black border and moves at half the old speed. A press of A moves the
+disclaimer and warning on, and a touch on the menu clicks the button under the
+finger. A door click now plays snd_door. The camera map has no pointer: the
+left stick clicks the nearest camera in the pushed direction, one step per
+push.
+
+The menu pointer did not feel right at any speed, so it is gone. The main menu
+now uses the D-pad: up and down move a white bar beside NIGHT 1..5, and A
+starts the chosen night. A touch on a night still starts it. The office pans
+with the right stick or the left.
+
+The camera close ran at 0.5 frames per step, about 0.7 s. It now runs at 2.0,
+so the monitor is gone in about 0.2 s. The seven Freddy poster noses (5x5
+sprites) answer a touch within 16 px and play snd_freddybeepposter. The release
+now takes the exe's 32x32 Freddy icon, scales it to 256x256 and embeds it in
+the NRO with elf2nro --icon.
+
+The game over room has two paths in the original. `obj_skipgameover` (the
+CONTINUE button) runs `action_restart_game`, so it restarts the game at the
+controls screen. `obj_gameoverfadetomenu` waits 600 steps and goes to the menu
+(room 2). The port had both paths, but the night step only read the pad in the
+play state. A button press during the jumpscare or the blackout stayed latched
+and became a click on the newspaper, so the game over jumped to the controls
+screen at once. The night step now reads and drops the pad in every state. The
+newspaper auto-fade reaches the menu when the player does not click; CONTINUE
+still restarts the game, as the original does.
+
+The jumpscare review found two bugs. First, the scare switched to the static
+sprite after one pass of the animation, and the static stopped on its last
+frame. The original loops the scare sprite at image_speed 0.5 until alarm[2]
+reaches 180. The port now loops the animation for the whole scare, then goes
+to the game over. Second, the power-out scare set the jumpscare state without
+setting the Freddy role, so the screen stayed black and then showed the
+static. It now calls the jumpscare start, which sets spr_jumpscare_freddy and
+plays snd_scream. The scream and the animatronic's own scare sound both play:
+the log shows snd_scream then snd_chicajumpscare. The office buttons are now
+limited to the play state, so a press during the blackout does nothing.
+
+The building map was missing from the monitor. Its role (37) fell inside the
+camera-area range, so the HUD list builder skipped it and the draw submitted an
+empty list. The map now gets its own list and shows the white floor plan and
+all camera buttons under the feed.
+
+Checked in Eden: the menu with the noise overlay, the office with a light on,
+the 6 AM fade at half alpha with the clock on top, Golden Freddy in the office,
+the disclaimer after a 6 AM restart. Test builds 31 and 32 were added for the
+fade and for Golden Freddy. The sound log shows the expected order: ambience
+and fan loops, lights loop, `snd_6am` at 6 AM.
+
 ## Plan for the next features, 2026-12-11
 
 Wrote `docs/ROADMAP.md`. The order: sound, alpha blending, pack size, the last

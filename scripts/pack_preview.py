@@ -1,4 +1,4 @@
-"""Render a pack v3 to a PNG, to check what the Switch should draw.
+"""Render a pack v6 to a PNG, to check what the Switch should draw.
 
 Usage:
     python scripts/pack_preview.py build/sd/switch/fnia_nx/pack.bin out.png
@@ -14,18 +14,22 @@ def load(path):
     if d[:4] != b'FNIA':
         raise SystemExit('not a pack')
     version, count, inst_count, room_w, room_h = struct.unpack('<IIIII', d[4:24])
-    if version != 5:
-        raise SystemExit('need pack version 5, got %d' % version)
+    if version != 6:
+        raise SystemExit('need pack version 6, got %d' % version)
 
     images = []
     pos = 24
     for _ in range(count):
-        rec = d[pos:pos + 64]
-        pos += 64
+        rec = d[pos:pos + 68]
+        pos += 68
         name = rec[:44].split(b'\0')[0].decode('ascii', 'replace')
-        w, h, off, ox, oy = struct.unpack('<IIIII', rec[44:64])
+        w, h, off, csize, ox, oy = struct.unpack('<IIIIII', rec[44:68])
+        blob = d[off:off + csize] if csize else d[off:off + w * h * 4]
+        pixels = zlib.decompress(blob) if csize else blob
+        if len(pixels) != w * h * 4:
+            raise SystemExit(f'{name}: bad pixel count {len(pixels)}')
         images.append({'name': name, 'w': w, 'h': h, 'ox': ox, 'oy': oy,
-                       'pixels': d[off:off + w * h * 4]})
+                       'pixels': pixels})
 
     instances = []
     for _ in range(inst_count):
