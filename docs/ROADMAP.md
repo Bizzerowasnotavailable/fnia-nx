@@ -25,6 +25,9 @@ left, in order of value.
    each night.
 5. **A release build.** `scripts/build_release.sh` extracts your exe, builds
    both packs and `fnia_nx.nro`, and writes a ready SD card folder.
+6. **The call mute.** `obj_mutecallbutton` draws its 175x50 icon at view +
+   (16,16) for 1500 steps. A touch on the icon stops the five phone calls and
+   removes the icon, like the original's right click.
 
 ## What is left
 
@@ -35,9 +38,6 @@ left, in order of value.
 2. **A full test run.** `scripts/test_all.sh` builds, deploys and captures
    every automatic test in turn. It exists but has not been run for all 32
    tests, because each Eden run costs time.
-3. **The call mute.** `obj_mutecallbutton` stops the phone call on a right
-   click. The port has no right click on the screens. A touch on the mute icon
-   is the plan.
 
 ## Not worth doing
 

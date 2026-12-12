@@ -318,6 +318,11 @@ def main(argv):
         instances.append([office_golden_first, office_golden_frames, 0, 0, -1,
                           96 << 1, 0, 0])
 
+    # obj_mutecallbutton Draw: spr_mutecallbutton at view + (16,16).
+    mute_first, mute_frames = sprite_first('spr_mutecallbutton')
+    if mute_first is not None:
+        instances.append([mute_first, mute_frames, 16, 16, -100, 97 << 1, 0, 0])
+
     # Jumpscares of nights 3..5: obj_mangle, obj_goldenfreddy, obj_springbonnie.
     for role, name in ((92, 'spr_jumpscare_mangle'), (93, 'spr_jumpscare_goldenfreddy'),
                        (94, 'spr_jumpscare_springbonnie')):

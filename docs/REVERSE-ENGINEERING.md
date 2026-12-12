@@ -253,6 +253,9 @@ the cursor and A for it.
   click on the newspaper.
 - `rm_comeplete`: ending art.
 - Phone calls: `obj_phonecall1`..`5`, stopped by `obj_stopaphonecall`.
+- `obj_mutecallbutton`: draws `spr_mutecallbutton` (175x50) at view + (16,16),
+  `alarm[0] = 1500`. A right click stops `snd_phonecall1`..`5` and destroys the
+  button. The port uses a touch on the icon.
 
 ## Sound
 
@@ -295,5 +298,5 @@ part; the port looks up sounds by name.
 - `obj_6am` fades a black rectangle in with `alpha += 0.02` and draws the clock
   on top at full alpha. The port has one pre-built black quad per 1/64 of
 alpha and picks the right one at draw time.
-- The office has no mouse pointer in the port, so the `obj_freddynosenoise`
-  poster click and the `obj_mutecallbutton` right click have no input yet.
+- The office has no mouse pointer; the port uses touches for the
+  `obj_freddynosenoise` poster noses and the `obj_mutecallbutton` icon.

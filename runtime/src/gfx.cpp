@@ -145,12 +145,13 @@ namespace
   unsigned g_instance_count = 0;
   constexpr float DOOR_SPEED = 0.8f;        // obj_doors image_speed
   bool g_light[2] = {false, false};         // 0 left hallway, 1 right
+  bool g_light_btn[2] = {false, false};     // light button image on/off
   bool g_left_doorscare_sound = true;       // global.playleftdoorscaresound
   bool g_right_doorscare_sound = true;
 
   // obj_power and obj_hours state, from their real code.
   int g_poweruse = 0;                       // global.poweruse, 0..4
-  float g_mypower = 1.0f;
+  float g_mypower = 0.0f;                   // obj_power.mypower starts unset (0)
   int g_powercounter = 100;                 // mypowercounter
   int g_hours = 0;                          // obj_controller.hours
   unsigned g_alarm = 0;                     // alarm[0] = 1900 steps
@@ -170,6 +171,7 @@ namespace
   unsigned g_jump_frame = 0;
   unsigned g_intr_frame = 0;
   unsigned g_flicker = 0;
+  unsigned g_powerout_scare_at = 1150;
   float g_door_speed = 0.8f;
 
   // obj_bonnie, from its Create and Step events.
@@ -196,6 +198,8 @@ namespace
   bool g_right_can_close = true;
   bool g_right_can_open = false;
   bool g_right_light_broken = false;
+  bool g_vent_can_close = true;
+  bool g_vent_can_open = false;
 
   // obj_foxy: Pirate Cove phase 0..2, west hall 3, office door 4.
   Bonnie g_foxy;
@@ -203,6 +207,8 @@ namespace
 
   unsigned g_scare_role = 17;  // 17 freddy (power out), 19 bonnie, 20 chica, 21 foxy
   unsigned g_scare_frames = 9;
+  bool g_jump_static = false;  // obj_jumpscare switched to spr_interrupted
+  unsigned g_jump_a = 3;
 
   // obj_camera and the 13 obj_mapcamera objects, from their real code.
   constexpr unsigned R_CAM = 22;      // spr_cameraforeground, 512x360 at the view
@@ -233,6 +239,7 @@ namespace
   constexpr unsigned R_ENDING = 87;      // bg_democomeplete
   constexpr unsigned R_MENUSTATIC = 95;  // obj_menustatic, 6 frames of noise
   constexpr unsigned R_OFFICE_GOLDEN = 96;  // spr_office_goldenfreddy at 0,0
+  constexpr unsigned R_MUTE = 97;  // obj_mutecallbutton at view + 16,16
   // obj_controller Draw: spr_officelights frames 2..4, the animatronic at the
   // door (Bonnie, Chica, Mangle).
   constexpr unsigned R_LIGHT_BONNIE = 88;
@@ -271,6 +278,8 @@ namespace
     unsigned broken_timer[AREA_COUNT] = {};
     bool showlights = false;   // obj_mapcamera2a alarm[1] flicker
     unsigned showlights_timer = 5;
+    bool showlights8 = false;  // obj_mapcamera8 has its own flicker
+    unsigned showlights8_timer = 5;
     float foxyrun = 0.0f;      // obj_camera.foxyrunninganimation
     bool foxyrunning = false;
     float cursor_x = 256.0f, cursor_y = 180.0f;
@@ -294,6 +303,7 @@ namespace
   DkCmdList g_area_lists[AREA_COUNT][MAX_FRAMES] = {};
   DkCmdList g_foxyrun_lists[MAX_FRAMES] = {};
   DkCmdList g_glitch_lists[MAX_FRAMES] = {};
+  DkCmdList g_camera_static_lists[6] = {};  // spr_interrupted at alpha 0.2
   DkCmdList g_cursor_list = 0;
   DkCmdList g_menu_sel_lists[5] = {};
 
@@ -304,6 +314,7 @@ namespace
   };
   ScreenPoint g_noses[8];
   unsigned g_nose_count = 0;
+  unsigned g_mute_timer = 0;  // obj_mutecallbutton alarm[0] = 1500 steps
 
   // obj_bonnie2 Create (night 1 Bonnie; obj_bonnie is never in a room).
   void bonnie_create()
@@ -333,37 +344,43 @@ namespace
       {0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E}, {0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C},
   };
 
-  void start_jumpscare(unsigned role)
+  // The animatronic Step events stop the scream and play their own scare
+  // sound. The monitor close and the Foxy door opening only have the scream,
+  // because the original creates obj_jumpscare and plays no second sound
+  // there.
+  void start_jumpscare(unsigned role, bool character_sound = true)
   {
     // obj_jumpscare Create: sound_stop_all, stop the breathing, play the scream.
-    // The animatronic then swaps the scream for its own scare sound.
     nx_snd_stop_all();
     nx_snd_stop("snd_breathing");
     nx_snd_play("snd_scream");
-    if (role == 20)
+    if (character_sound)
     {
-      nx_snd_stop("snd_scream");
-      nx_snd_play("snd_chicajumpscare");
-    }
-    else if (role == 21)
-    {
-      nx_snd_stop("snd_scream");
-      nx_snd_play("snd_foxyscare");
-    }
-    else if (role == R_SCARE_MANGLE)
-    {
-      nx_snd_stop("snd_scream");
-      nx_snd_play("snd_manglescare");
-    }
-    else if (role == R_SCARE_GOLDEN)
-    {
-      nx_snd_stop("snd_scream");
-      nx_snd_play("snd_goldenfreddy_death");
-    }
-    else if (role == R_SCARE_SPRING)
-    {
-      nx_snd_stop("snd_scream");
-      nx_snd_play("snd_springbonniescare");
+      if (role == 20)
+      {
+        nx_snd_stop("snd_scream");
+        nx_snd_play("snd_chicajumpscare");
+      }
+      else if (role == 21)
+      {
+        nx_snd_stop("snd_scream");
+        nx_snd_play("snd_foxyscare");
+      }
+      else if (role == R_SCARE_MANGLE)
+      {
+        nx_snd_stop("snd_scream");
+        nx_snd_play("snd_manglescare");
+      }
+      else if (role == R_SCARE_GOLDEN)
+      {
+        nx_snd_stop("snd_scream");
+        nx_snd_play("snd_goldenfreddy_death");
+      }
+      else if (role == R_SCARE_SPRING)
+      {
+        nx_snd_stop("snd_scream");
+        nx_snd_play("snd_springbonniescare");
+      }
     }
     // obj_camera event_user(0) destroys the monitor.
     g_mon.up = false;
@@ -378,8 +395,16 @@ namespace
     g_state = ST_JUMPSCARE;
     g_state_timer = 0;
     g_jump_frame = 0;
+    g_jump_static = false;
+    g_jump_a = 3;
+    g_intr_frame = 0;
     nx_logf("gfx: jumpscare %u", role);
   }
+
+  // The scare blocks in obj_bonnie2, obj_chica2, obj_mangle, obj_foxy,
+  // obj_goldenfreddy and obj_springbonnie destroy obj_camera before they test
+  // instance_exists(obj_camera). Their event_user(0) call therefore never
+  // runs. Each scare is only its own jumpscare and its own character sound.
 
   // obj_foxy Create timers.
   void foxy_create()
@@ -417,6 +442,8 @@ namespace
     g_spring.movetime = 50 + (rand() % 180);
   }
 
+  void cam_break_set(const unsigned* watch, const unsigned* areas, unsigned count);
+
   // obj_foxy Step: Pirate Cove 0 -> 1 -> 2 -> west hall 3 -> door 4. At 3 it
   // jumpscares at once if the left door is open. At 4 a closed door makes it go
   // back after a very short wait; opening the door there starts the scare.
@@ -439,9 +466,27 @@ namespace
         g_foxy.movetime = g_foxy.mymovetime;
       switch (g_foxy.room)
       {
-        case 0: g_foxy.room = 1; break;
-        case 1: g_foxy.room = 2; break;
-        case 2: g_foxy.room = 3; break;
+        case 0:
+        {
+          static const unsigned W[1] = {4};  // 2c
+          cam_break_set(W, W, 1);
+          g_foxy.room = 1;
+          break;
+        }
+        case 1:
+        {
+          static const unsigned W[1] = {4};  // 2c
+          cam_break_set(W, W, 1);
+          g_foxy.room = 2;
+          break;
+        }
+        case 2:
+        {
+          static const unsigned W[2] = {4, 2};  // 2c, 2a (2a needs the monitor)
+          cam_break_set(W, W, 2);
+          g_foxy.room = 3;
+          break;
+        }
         case 3:
           g_foxy.room = 4;
           if (!g_left_door_closed)
@@ -460,9 +505,12 @@ namespace
       g_foxy.backtimer = g_foxy.mybacktimer;
       if (g_foxy.room == 4)
       {
+        static const unsigned W[1] = {4};  // 2c
+        cam_break_set(W, W, 1);
         g_foxy.movetime = g_foxy.mymovetime;
         g_foxy.room = 0;
         g_foxy.goingback = false;
+        g_foxy_already_ran = 0;  // global.foxyalreadyran = 0
         nx_log("gfx: foxy leaves");
       }
     }
@@ -490,31 +538,32 @@ namespace
       switch (g_mangle.room)
       {
         case 0:
-          if (g_mon.up && g_mon.area == 5)
+          if (g_mon.area == 5)
             cam_break(5);
           g_mangle.room = 1;
           break;
         case 1:
           g_mangle.nextroom = (rand() % 2) ? 2 : 0;  // choose(2,0)
-          if (g_mon.up && g_mon.area == 5)
+          if (g_mon.area == 5)
             cam_break(5);
           g_mangle.room = g_mangle.nextroom;
           break;
         case 2:
           g_mangle.nextroom = (rand() % 2) ? 3 : 1;  // choose(1,3)
-          if (g_mon.up && g_mon.area == 5)
+          if (g_mon.area == 5)
             cam_break(5);
           g_mangle.room = g_mangle.nextroom;
           break;
         case 3:
-          if (g_mon.up && g_mon.area == 5)
+          if (g_mon.area == 5)
             cam_break(5);
           g_mangle.room = 4;
           break;
         case 4:
-          if (g_mon.up && g_mon.area == 5)
+          if (g_mon.area == 5)
             cam_break(5);
           g_mangle.room = 5;
+          g_right_doorscare_sound = true;  // obj_mangle sets this at the door
           break;
         case 5:
           g_mangle.room = 6;
@@ -561,19 +610,20 @@ namespace
       switch (g_golden.room)
       {
         case 0:
-          if (g_mon.up && g_mon.area == 10)
+          if (g_mon.area == 10)
             cam_break(10);
           g_golden.room = 1;
           break;
         case 1:
-          if (g_mon.up && g_mon.area == 10)
+          if (g_mon.area == 10)
             cam_break(10);
           g_golden.room = 2;
           break;
         case 2:
-          if (g_mon.up && g_mon.area == 10)
+          if (g_mon.area == 10)
             cam_break(10);
           g_golden.room = 3;
+          g_right_doorscare_sound = true;  // obj_goldenfreddy sets this here
           nx_snd_play("snd_office_goldenfreddy");  // it laughs in the office
           break;
         case 3:
@@ -581,6 +631,9 @@ namespace
           break;
         case 4:
           g_golden.active = false;
+          // obj_goldenfreddy destroys obj_camera before its event_user(0)
+          // call, so the Golden scare never uses the camera chain. It always
+          // stops the scream and plays snd_goldenfreddy_death.
           start_jumpscare(R_SCARE_GOLDEN);
           return;
       }
@@ -620,39 +673,38 @@ namespace
       switch (g_spring.room)
       {
         case 0:
-          if (g_mon.up && (g_mon.area == 10 || g_mon.area == 11))
-          {
-            cam_break(10);
-            cam_break(11);
-          }
+        {
+          static const unsigned W[2] = {10, 11};  // 8, 9 (9 needs the monitor)
+          cam_break_set(W, W, 2);
           g_spring.room = 1;
           break;
+        }
         case 1:
-          if (g_mon.up && g_mon.area == 11)
+          if (g_mon.area == 11)
             cam_break(11);
           g_spring.room = 2;
           break;
         case 2:
-          if (g_mon.up && g_mon.area == 11)
+          if (g_mon.area == 11)
             cam_break(11);
           g_spring.room = 3;
           break;
         case 3:
-          if (g_mon.up && g_mon.area == 11)
+          if (g_mon.area == 11)
             cam_break(11);
           g_spring.room = 4;
           break;
         case 4:
-          if (g_mon.up && (g_mon.area == 11 || g_mon.area == 12))
-          {
-            cam_break(11);
-            cam_break(12);
-          }
+        {
+          static const unsigned W[2] = {11, 12};  // 9, 10 (10 needs the monitor)
+          cam_break_set(W, W, 2);
           g_spring.room = 5;
           break;
+        }
         case 5:
+          // obj_springbonnie checks camera 10 but breaks camera 9.
           if (g_mon.up && g_mon.area == 12)
-            cam_break(12);
+            cam_break(11);
           g_spring.room = 6;
           break;
         case 6:
@@ -693,6 +745,31 @@ namespace
     g_mon.broken_timer[area] = 150;
   }
 
+  // obj_bonnie2 / obj_chica2: if the player last picked one of the listed
+  // cameras, break the whole set and play one static. GameMaker binds the
+  // "and instance_exists(obj_camera)" to the last operand only, so all the
+  // earlier cameras count even while the monitor is down.
+  void cam_break_set(const unsigned* watch, const unsigned* areas, unsigned count)
+  {
+    bool watched = false;
+    for (unsigned k = 0; k < count; ++k)
+      if (static_cast<int>(watch[k]) == g_mon.area && (k + 1 < count || g_mon.up))
+        watched = true;
+    if (!watched)
+      return;
+    for (unsigned k = 0; k < count; ++k)
+    {
+      const unsigned a = areas[k];
+      if (a >= AREA_COUNT)
+        continue;
+      if (!g_mon.broken[a])
+        nx_logf("gfx: camera %u broken", a);
+      g_mon.broken[a] = true;
+      g_mon.broken_timer[a] = 150;
+    }
+    nx_snd_play("snd_static");
+  }
+
   // obj_controller keypress 40: make obj_camera.
   void camera_open(void)
   {
@@ -715,8 +792,7 @@ namespace
     nx_log("gfx: monitor up");
   }
 
-  // obj_camera keypress 40 and event_user(0): pull the monitor down and scare
-  // the player when an animatronic waits at a door.
+  // obj_camera keypress 40: pull the monitor down.
   void camera_close(void)
   {
     if (!g_mon.up || g_mon.pull || !g_mon.foreground)
@@ -730,20 +806,10 @@ namespace
     nx_snd_stop("snd_monitorup");
     nx_snd_play("snd_monitordown");
     nx_log("gfx: monitor down");
-    // obj_camera event_user(0) creates every matching jumpscare, so the last
-    // one created is the one on top. The order here is its reverse.
-    if (g_spring.room == 7)
-      start_jumpscare(R_SCARE_SPRING);
-    else if (g_foxy.room == 4)
-      start_jumpscare(21);
-    else if (g_golden.room == 4)
-      start_jumpscare(R_SCARE_GOLDEN);
-    else if (g_mangle.room == 6)
-      start_jumpscare(R_SCARE_MANGLE);
-    else if (g_chica.room == 6)
-      start_jumpscare(20);
-    else if (g_bonnie.room == 6)
-      start_jumpscare(19);
+    // obj_camera keypress 40: Golden Freddy goes back when he waits at the
+    // office door (room 3). The keypress does not create a jumpscare; the
+    // animatronic at the door does that.
+    g_golden.goingback = g_golden.room == 3;
   }
 
   // obj_mapcamera* mouse click: pick the area under the cursor and flicker.
@@ -850,7 +916,7 @@ namespace
       case 9:  // 7 Restrooms
         return c == 2 ? 1 : 0;
       case 10:  // 8 Kitchen: the light flicker shows Golden Freddy and Spring
-        if (g_mon.showlights)
+        if (g_mon.showlights8)
         {
           if (g_golden_room == 0 && g_spring_room == 0) return 1;
           if (g_golden_room != 0 && g_spring_room == 0) return 2;
@@ -875,6 +941,21 @@ namespace
   // obj_camera Step, obj_cameraglitch and obj_foxyrunning.
   void step_camera(void)
   {
+    // obj_mapcamera alarms run even while the monitor is down.
+    for (unsigned a = 0; a < AREA_COUNT; ++a)
+      if (g_mon.broken_timer[a] && --g_mon.broken_timer[a] == 0)
+        g_mon.broken[a] = false;
+    // obj_mapcamera2a alarm[1]: 5, then 15 + random(15) on and 10 off.
+    if (g_mon.showlights_timer && --g_mon.showlights_timer == 0)
+    {
+      g_mon.showlights = !g_mon.showlights;
+      g_mon.showlights_timer = g_mon.showlights ? 15 + (rand() % 15) : 10;
+    }
+    if (g_mon.showlights8_timer && --g_mon.showlights8_timer == 0)
+    {
+      g_mon.showlights8 = !g_mon.showlights8;
+      g_mon.showlights8_timer = g_mon.showlights8 ? 15 + (rand() % 15) : 10;
+    }
     if (!g_mon.up)
       return;
     // Pull up animation: image_speed 5 until image_index > 10.2.
@@ -926,15 +1007,6 @@ namespace
     ++g_mon.interrupted;
     if (g_mon.glitch < 99.0f)
       g_mon.glitch += 0.8f;
-    for (unsigned a = 0; a < AREA_COUNT; ++a)
-      if (g_mon.broken_timer[a] && --g_mon.broken_timer[a] == 0)
-        g_mon.broken[a] = false;
-    // obj_mapcamera2a alarm[1]: 5, then 15 + random(15) on and 10 off.
-    if (g_mon.showlights_timer && --g_mon.showlights_timer == 0)
-    {
-      g_mon.showlights = !g_mon.showlights;
-      g_mon.showlights_timer = g_mon.showlights ? 15 + (rand() % 15) : 10;
-    }
     // obj_mapcamera2a makes obj_foxyrunning when the player watches Foxy leave.
     if (g_mon.area == 2 && !g_mon.broken[2] && g_mon.foreground && g_foxy_already_ran == 0 &&
         g_foxy.active && g_foxy.room == 3)
@@ -979,29 +1051,41 @@ namespace
       switch (g_chica.room)
       {
         case 0:
-          cam_break(0);
-          cam_break(1);
+        {
+          static const unsigned B[2] = {0, 1};  // 1a, 1b
+          cam_break_set(B, B, 2);
           g_chica.room = 1;
           break;
+        }
         case 1:
-          cam_break(1);
-          cam_break(9);
+        {
+          static const unsigned B[2] = {1, 9};  // 1b, 7
+          cam_break_set(B, B, 2);
           g_chica.room = 2;
           break;
+        }
         case 2:
-          cam_break(9);
-          cam_break(6);
+        {
+          static const unsigned B[2] = {9, 6};  // 7, 4a
+          cam_break_set(B, B, 2);
           g_chica.room = 3;
           break;
+        }
         case 3:
-          cam_break(6);
-          cam_break(7);
+        {
+          static const unsigned B[2] = {6, 7};  // 4a, 4b
+          cam_break_set(B, B, 2);
           g_chica.room = 4;
           break;
+        }
         case 4:
-          cam_break(7);
+        {
+          static const unsigned B[1] = {7};  // 4b
+          cam_break_set(B, B, 1);
           g_chica.room = 5;
+          g_right_doorscare_sound = true;  // obj_chica2 sets this at the door
           break;
+        }
         case 5:
           g_chica.room = 6;
           break;
@@ -1017,6 +1101,8 @@ namespace
     {
       // obj_chica2: the block always ends with myroom = 1.
       g_chica.backtimer = g_chica.mybacktimer;
+      if (g_mon.up && g_mon.area == 1)
+        cam_break(1);
       g_chica.movetime = g_chica.mymovetime;
       g_chica.room = 1;
       nx_log("gfx: chica leaves");
@@ -1043,47 +1129,57 @@ namespace
       switch (g_bonnie.room)
       {
         case 0:
-          cam_break(0);
-          cam_break(1);
+        {
+          static const unsigned B[2] = {0, 1};  // 1a, 1b
+          cam_break_set(B, B, 2);
           g_bonnie.room = 1;
           break;
+        }
         case 1:
+        {
+          // choose(2,3,4) from the dining area.
+          static const int FROM_DINING[3] = {2, 3, 4};
+          static const unsigned B2[3] = {1, 8, 3};  // 1b, 5, 2b
+          static const unsigned B34[3] = {1, 2, 3};  // 1b, 2a, 2b
+          const int next = FROM_DINING[rand() % 3];
+          if (next == 2)
+            cam_break_set(B2, B2, 3);
+          else
+            cam_break_set(B34, B34, 3);
+          g_bonnie.room = next;
+          break;
+        }
         case 2:
         {
-          // choose(2,3,4) from the dining area, choose(1,3,4) from backstage.
-          static const int FROM_DINING[3] = {2, 3, 4};
+          // choose(1,3,4) from backstage. The watch set for a trip back to the
+          // dining area is 2a/5/2b, but the original breaks 1b/5/2b.
           static const int FROM_BACK[3] = {1, 3, 4};
-          const int next = g_bonnie.room == 1 ? FROM_DINING[rand() % 3] : FROM_BACK[rand() % 3];
-          if (next == 2)
-          {
-            cam_break(1);
-            cam_break(8);
-            cam_break(3);
-          }
-          else if (next == 1)
-          {
-            cam_break(1);
-            cam_break(8);
-            cam_break(3);
-          }
+          static const unsigned WATCH[3] = {2, 8, 3};  // 2a, 5, 2b
+          static const unsigned B1[3] = {1, 8, 3};     // 1b, 5, 2b
+          static const unsigned B34[3] = {2, 8, 3};    // 2a, 5, 2b
+          const int next = FROM_BACK[rand() % 3];
+          if (next == 1)
+            cam_break_set(WATCH, B1, 3);
           else
-          {
-            cam_break(2);
-            cam_break(8);
-            cam_break(3);
-          }
+            cam_break_set(WATCH, B34, 3);
           g_bonnie.room = next;
           break;
         }
         case 3:
-          cam_break(2);
-          cam_break(3);
+        {
+          static const unsigned B[2] = {2, 3};  // 2a, 2b
+          cam_break_set(B, B, 2);
           g_bonnie.room = 4;
           break;
+        }
         case 4:
-          cam_break(3);
+        {
+          static const unsigned B[1] = {3};  // 2b
+          cam_break_set(B, B, 1);
           g_bonnie.room = 5;
+          g_left_doorscare_sound = true;  // obj_bonnie2 sets this at the door
           break;
+        }
         case 5:
           g_bonnie.room = 6;
           break;
@@ -1098,6 +1194,8 @@ namespace
     if (g_bonnie.backtimer < 0)
     {
       g_bonnie.backtimer = g_bonnie.mybacktimer;
+      if (g_mon.up && g_mon.area == 1)
+        cam_break(1);
       g_bonnie.movetime = g_bonnie.mymovetime;
       g_bonnie.room = 1;
       nx_log("gfx: bonnie leaves");
@@ -1161,13 +1259,16 @@ namespace
     g_state = ST_PLAY;
     g_state_timer = 0;
     g_poweruse = 0;
-    g_mypower = 1.0f;
+    g_mypower = 0.0f;
     g_powercounter = 100;
     g_hours = 0;
     g_alarm = 0;
     g_powerout_frame = 0;
+    g_powerout_scare_at = 1150;
     g_6am_frame = 0;
     g_jump_frame = 0;
+    g_jump_static = false;
+    g_jump_a = 3;
     g_intr_frame = 0;
     g_intr_left = 0;
     g_6am_alpha = 0.0f;
@@ -1181,8 +1282,12 @@ namespace
     g_left_can_open = false;
     g_right_can_open = false;
     g_left_door_opening = false;
+    g_vent_can_close = true;
+    g_vent_can_open = false;
     g_light[0] = false;
     g_light[1] = false;
+    g_light_btn[0] = false;
+    g_light_btn[1] = false;
     g_bonnie = Bonnie();
     g_chica = Bonnie();
     g_foxy = Bonnie();
@@ -1212,6 +1317,7 @@ namespace
   {
     g_night = night;
     reset_night();
+    g_mute_timer = 0;  // obj_mutecallbutton Create: alarm[0] = 1500
     // obj_controller Create loops the ambience and the fan energy.
     nx_snd_stop_all();
     nx_snd_loop("snd_ambience");
@@ -1663,6 +1769,7 @@ extern "C" int nx_gfx_init(NxPack* pack)
     if (role == 14)
       return false;  // obj_powerout overlay, drawn in the world pass
     return (role >= 11 && role <= 21) || role == R_CAM || (role >= R_AREA0 && role <= 39) ||
+           role == R_MUTE ||
            (role >= R_BTN0 && role <= R_BTN0 + AREA_COUNT - 1) ||
            (role >= R_LBL0 && role <= R_LBL0 + AREA_COUNT - 1) ||
            (role >= R_MENUBG && role <= R_DEADBG) || role == R_MENUSTATIC ||
@@ -1744,6 +1851,19 @@ extern "C" int nx_gfx_init(NxPack* pack)
       g_instance_lists[i][f] = g_cmdbuf.finishList();
     }
   }
+
+  // obj_camera Draw: the nearly transparent static over the camera image.
+  for (unsigned i = 0; i < g_instance_count; ++i)
+    if (g_role[i] == 18)
+    {
+      const NxPackInstance& inst = pack->instances[i];
+      for (unsigned f = 0; f < g_instance_frames[i] && f < 6; ++f)
+      {
+        common_state();
+        record_quad(off_x, off_y, VIEW_W * scale, VIEW_H * scale, inst.first_image + f, false, 0.2f);
+        g_camera_static_lists[f] = g_cmdbuf.finishList();
+      }
+    }
 
   // White pixel for the digit quads, then one list per digit and slot.
   for (unsigned i = 0; i < pack->image_count; ++i)
@@ -1863,7 +1983,7 @@ extern "C" int nx_gfx_init(NxPack* pack)
 #if FNIA_AUTO_TEST == 1
   g_powercounter = 2;  // test: power out in about 33 s
 #elif FNIA_AUTO_TEST == 2
-  g_hours = 4;         // test: 6 AM in 10 steps
+  g_hours = 5;         // test: 6 AM on the next alarm, in 10 steps
   g_alarm = 1890;
 #elif FNIA_AUTO_TEST == 3
   g_state = ST_POWEROUT;  // test: power-out screen from the first frame
@@ -2083,6 +2203,30 @@ extern "C" int nx_gfx_init(NxPack* pack)
   g_scene = SC_NIGHT;
   g_night = 1;
   start_jumpscare(20);
+#elif FNIA_AUTO_TEST == 35
+  // test: Mangle at the right door scares while the monitor is up
+  g_scene = SC_NIGHT;
+  g_night = 3;
+  g_mangle.room = 6;
+  g_mangle.active = true;
+  g_mangle.movetime = 1;
+  camera_open();
+  g_mon.foreground = true;
+  g_mon.image_index = 10.2f;
+  g_mon.glitch = 99.0f;
+#elif FNIA_AUTO_TEST == 36
+  // test: Golden Freddy's office scare while the monitor is up; the original
+  // destroys obj_camera before event_user(0), so it plays snd_goldenfreddy_death
+  g_scene = SC_NIGHT;
+  g_night = 4;
+  g_golden.active = true;
+  g_golden.room = 4;
+  g_golden_room = 4;
+  g_golden.movetime = 1;
+  camera_open();
+  g_mon.foreground = true;
+  g_mon.image_index = 10.2f;
+  g_mon.glitch = 99.0f;
 #endif
 
   nx_log("gfx: init ok");
@@ -2109,6 +2253,9 @@ extern "C" void nx_gfx_frame(void)
       step_scene();
     else
     {
+    // obj_mutecallbutton alarm[0] = 1500: the mute icon lives for 50 s.
+    if (g_mute_timer < 1500)
+      ++g_mute_timer;
     // obj_slidingmovement: the view pans with the mouse. The right stick does
     // the same here. It stops while a jumpscare exists.
     if (g_state != ST_JUMPSCARE && g_state != ST_INTERRUPTED && !g_mon.up)
@@ -2186,57 +2333,77 @@ extern "C" void nx_gfx_frame(void)
     }
     if (light_side == 0)
     {
-      // An animatronic at the door (myroom 6) blocks it.
+      // obj_buttons_light2: Bonnie at the left door or Spring Bonnie in the
+      // vent blocks the left light.
       if (g_bonnie.room == 6 || g_spring.room == 5)
       {
         nx_snd_play("snd_error");
         nx_log("gfx: left light blocked");
       }
+      else if (!g_light_btn[0])
+      {
+        // obj_buttons_light2 mouse pressed: the button image goes on, the
+        // other hallway light goes dark but its button stays lit.
+        g_light_btn[0] = true;
+        g_light[0] = true;
+        g_light[1] = false;
+        g_poweruse += 1;
+        // obj_buttons_light: the door scare sound plays while Bonnie is at
+        // the office door.
+        if (g_bonnie.room == 5 && g_left_doorscare_sound)
+        {
+          nx_snd_play("snd_doorscare");
+          g_left_doorscare_sound = false;
+        }
+        nx_snd_loop("snd_lights");
+        nx_log("gfx: left light 1");
+      }
       else
       {
-        g_light[0] = !g_light[0];
-        if (g_light[0])
-        {
-          g_light[1] = false;
-          // obj_buttons_light2: the door scare sound plays once per night.
-          if ((g_bonnie.room == 5 || g_spring.room == 4) && g_left_doorscare_sound)
-          {
-            nx_snd_play("snd_doorscare");
-            g_left_doorscare_sound = false;
-          }
-          nx_snd_loop("snd_lights");
-        }
-        else
-          nx_snd_stop("snd_lights");
-        g_poweruse += g_light[0] ? 1 : -1;
-        nx_logf("gfx: left light %d", g_light[0] ? 1 : 0);
+        // obj_buttons_light2 mouse released: both hallway lights go dark.
+        g_light_btn[0] = false;
+        g_light[0] = false;
+        g_light[1] = false;
+        g_poweruse -= 1;
+        nx_snd_stop("snd_lights");
+        nx_log("gfx: left light 0");
       }
     }
     if (light_side == 1)
     {
       // Chica or Mangle at the right door blocks the right light.
-      if (g_chica.room == 6 || g_mangle_room == 6)
+      if (g_chica.room == 6 || g_mangle.room == 6)
       {
         nx_snd_play("snd_error");
         nx_log("gfx: right light blocked");
       }
+      else if (!g_light_btn[1])
+      {
+        // obj_buttons_light2 mouse pressed: the button image goes on, the
+        // other hallway light goes dark but its button stays lit.
+        g_light_btn[1] = true;
+        g_light[1] = true;
+        g_light[0] = false;
+        g_poweruse += 1;
+        // obj_buttons_light2: only the active Chica branch plays the right
+        // door scare. The Mangle branch after it is dead code.
+        if (g_chica.room == 5 && g_right_doorscare_sound)
+        {
+          nx_snd_play("snd_doorscare");
+          g_right_doorscare_sound = false;
+        }
+        nx_snd_loop("snd_lights");
+        nx_log("gfx: right light 1");
+      }
       else
       {
-        g_light[1] = !g_light[1];
-        if (g_light[1])
-        {
-          g_light[0] = false;
-          if ((g_chica.room == 5 || g_mangle_room == 5) && g_right_doorscare_sound)
-          {
-            nx_snd_play("snd_doorscare");
-            g_right_doorscare_sound = false;
-          }
-          nx_snd_loop("snd_lights");
-        }
-        else
-          nx_snd_stop("snd_lights");
-        g_poweruse += g_light[1] ? 1 : -1;
-        nx_logf("gfx: right light %d", g_light[1] ? 1 : 0);
+        // obj_buttons_light2 mouse released: both hallway lights go dark.
+        g_light_btn[1] = false;
+        g_light[0] = false;
+        g_light[1] = false;
+        g_poweruse -= 1;
+        nx_snd_stop("snd_lights");
+        nx_log("gfx: right light 0");
       }
     }
     // The camera map has no pointer in the port: a push of the left stick
@@ -2251,6 +2418,21 @@ extern "C" void nx_gfx_frame(void)
       {
         if (!g_mon.up)
         {
+          // obj_mutecallbutton Draw: a right click stops the phone calls.
+          // The port uses a touch on the 175x50 icon at view + (16,16).
+          const float hx = (tx - g_off_x) / g_scale;
+          const float hy = (ty - g_off_y) / g_scale;
+          if (g_mute_timer < 1500 && hx >= 16.0f && hx < 16.0f + 175.0f &&
+              hy >= 16.0f && hy < 16.0f + 50.0f)
+          {
+            static const char* CALLS[5] = {"snd_phonecall1", "snd_phonecall2",
+                                           "snd_phonecall3", "snd_phonecall4",
+                                           "snd_phonecall5"};
+            for (const char* call : CALLS)
+              nx_snd_stop(call);
+            g_mute_timer = 1500;
+            nx_log("gfx: call muted");
+          }
           const float vx = (tx - g_off_x) / g_scale + g_cam;
           const float vy = (ty - g_off_y) / g_scale;
           for (unsigned n = 0; n < g_nose_count; ++n)
@@ -2275,9 +2457,13 @@ extern "C" void nx_gfx_frame(void)
     for (unsigned i = 0; i < g_instance_count; ++i)
     {
       const unsigned role = g_role[i];
-      if (buttons_live &&
+      const bool pressed =
+          buttons_live &&
           ((role == 1 && door_side == 0) || (role == 2 && door_side == 1) ||
-           (role == 9 && (keys & HidNpadButton_X) && button_in_view(9))))
+           (role == 9 && (keys & HidNpadButton_X) && button_in_view(10)));
+      if (!pressed)
+        continue;
+      if (role == 1 || role == 2)
       {
         // obj_buttons_doors only closes a door that is fully open, and only
         // opens one that is fully closed.
@@ -2296,7 +2482,7 @@ extern "C" void nx_gfx_frame(void)
             g_left_door_opening = true;  // obj_doors checks Foxy here
           }
         }
-        else if (role == 2)
+        else
         {
           if (!g_right_door_closed && !g_right_can_close)
             continue;
@@ -2308,23 +2494,45 @@ extern "C" void nx_gfx_frame(void)
           else
             g_right_can_open = false;
         }
-        // obj_buttons_doors and obj_button_vent set both light globals to 0.
+        // obj_buttons_doors sets both light globals to 0. The button images
+        // stay lit and keep their power square.
         g_light[0] = false;
         g_light[1] = false;
-        // obj_door_vent clamps at image_index 8, the side doors at their last frame.
-        const float closed = role == 9 ? 8.0f
-                                       : static_cast<float>(g_instance_frames[i] ? g_instance_frames[i] - 1 : 0);
-        if (role == 1)
-          g_door_target[i] = g_left_door_closed ? closed : 0.0f;
-        else if (role == 2)
-          g_door_target[i] = g_right_door_closed ? closed : 0.0f;
-        else
-          g_door_target[i] = g_door_target[i] > 0.0f ? 0.0f : closed;
+        const float closed = static_cast<float>(g_instance_frames[i] ? g_instance_frames[i] - 1 : 0);
+        g_door_target[i] = (role == 1 ? g_left_door_closed : g_right_door_closed) ? closed : 0.0f;
         nx_snd_play("snd_door");
         g_poweruse += g_door_target[i] > 0.0f ? 1 : -1;
         nx_logf("gfx: door %u target %d", role, static_cast<int>(g_door_target[i]));
-        if (role == 9)
-          g_spring.goingback = g_spring.room == 5;  // obj_button_vent
+        continue;
+      }
+      // obj_button_vent: only a settled vent door can move.
+      if (g_door_pos[i] <= 0.0f && g_vent_can_close)
+      {
+        g_door_target[i] = 8.0f;
+        g_vent_can_close = false;
+        g_light[0] = false;
+        g_light[1] = false;
+        nx_snd_play("snd_door");
+        g_poweruse += 1;
+        nx_logf("gfx: vent closed");
+      }
+      else if (g_door_pos[i] >= 8.0f && g_vent_can_open)
+      {
+        g_door_target[i] = 0.0f;
+        g_vent_can_open = false;
+        g_light[0] = false;
+        g_light[1] = false;
+        nx_snd_play("snd_door");
+        g_poweruse -= 1;
+        nx_logf("gfx: vent open");
+      }
+      // obj_button_vent: every click sets this, even if the door did not move.
+      g_spring.goingback = g_spring.room == 5;
+      {
+        const unsigned bf = g_door_target[i] > 0.0f ? 3u : 2u;
+        for (unsigned k = 0; k < g_instance_count; ++k)
+          if (g_role[k] == 10 && g_instance_frames[k] > bf)
+            g_instance_frame_idx[k] = bf;
       }
     }
     for (unsigned i = 0; i < g_instance_count; ++i)
@@ -2332,13 +2540,60 @@ extern "C" void nx_gfx_frame(void)
       const unsigned role = g_role[i];
       if (role == 1 || role == 2 || role == 9)
       {
+        if (role == 9 && g_state == ST_POWEROUT)
+          continue;  // obj_door_vent Step exits while the power is out
+        bool vent_hold = false;
+        bool door_hold = false;
+        if (role == 9)
+        {
+          // obj_door_vent: while closing or at frame 8, Spring goes back only
+          // from the office vent. A requested opening waits for it.
+          if (g_door_target[i] > 0.0f || g_door_pos[i] >= 8.0f)
+            g_spring.goingback = g_spring.room == 6;
+          if (g_door_target[i] <= 0.0f && g_door_pos[i] >= 8.0f && g_spring.goingback)
+            vent_hold = true;
+        }
+        else if (role == 1)
+        {
+          // obj_doors: update the going-back flags while the door closes or
+          // stays closed, even when an opening is already requested.
+          if (g_door_target[i] > 0.0f || g_door_pos[i] >= 8.0f)
+          {
+            g_bonnie.goingback = g_bonnie.room == 5;
+            g_foxy.goingback = g_foxy.room == 4;
+          }
+          // obj_doors: the left door opens only when Bonnie is not going back.
+          if (g_door_target[i] <= 0.0f && g_door_pos[i] > 0.0f && g_bonnie.goingback)
+            door_hold = true;
+        }
+        else if (role == 2)
+        {
+          if (g_door_target[i] > 0.0f || g_door_pos[i] >= 8.0f)
+          {
+            // obj_doors nests the Mangle update under the Chica update.
+            if (g_chica.room == 5)
+              g_chica.goingback = true;
+            else
+            {
+              g_chica.goingback = false;
+              g_mangle.goingback = g_mangle.room == 5;
+            }
+          }
+          // obj_doors: the right door opens unless both are going back.
+          if (g_door_target[i] <= 0.0f && g_door_pos[i] > 0.0f && g_chica.goingback &&
+              g_mangle.goingback)
+            door_hold = true;
+        }
         // Door step: move image_index toward the target at 0.8 per step.
-        if (g_door_pos[i] < g_door_target[i])
-          g_door_pos[i] = g_door_pos[i] + g_door_speed > g_door_target[i] ? g_door_target[i]
-                                                                      : g_door_pos[i] + g_door_speed;
-        else if (g_door_pos[i] > g_door_target[i])
-          g_door_pos[i] = g_door_pos[i] - g_door_speed < g_door_target[i] ? g_door_target[i]
-                                                                      : g_door_pos[i] - g_door_speed;
+        if (!vent_hold && !door_hold)
+        {
+          if (g_door_pos[i] < g_door_target[i])
+            g_door_pos[i] = g_door_pos[i] + g_door_speed > g_door_target[i] ? g_door_target[i]
+                                                                        : g_door_pos[i] + g_door_speed;
+          else if (g_door_pos[i] > g_door_target[i])
+            g_door_pos[i] = g_door_pos[i] - g_door_speed < g_door_target[i] ? g_door_target[i]
+                                                                        : g_door_pos[i] - g_door_speed;
+        }
         unsigned idx = static_cast<unsigned>(g_door_pos[i] + 0.5f);
         if (idx >= g_instance_frames[i])
           idx = g_instance_frames[i] ? g_instance_frames[i] - 1 : 0;
@@ -2358,20 +2613,25 @@ extern "C" void nx_gfx_frame(void)
               if (g_foxy.goingback && g_foxy.room == 4)
               {
                 g_foxy.active = false;
-                start_jumpscare(21);
+                // obj_doors creates the jumpscare with the Foxy sprite and
+                // plays no Foxy scare sound; the create's scream is the sound.
+                // Then it calls obj_camera event_user(0) if the monitor
+                // exists. That event only closes the monitor.
+                const bool camera_up = g_mon.up && !g_mon.pull && g_mon.foreground;
+                start_jumpscare(21, false);
+                if (camera_up)
+                {
+                  g_poweruse -= 1;
+                  nx_snd_loop("snd_energy");
+                  nx_snd_stop("snd_monitorup");
+                  nx_snd_play("snd_monitordown");
+                }
                 return;
               }
             }
           }
           if (g_door_pos[i] >= 8.0f)
             g_left_can_open = true;
-          // obj_doors: while the door closes or stays closed it tells the
-          // animatronics behind it to go back.
-          if (g_left_door_closed)
-          {
-            g_bonnie.goingback = g_bonnie.room == 5;
-            g_foxy.goingback = g_foxy.room == 4;
-          }
         }
         else if (role == 2)
         {
@@ -2379,14 +2639,21 @@ extern "C" void nx_gfx_frame(void)
             g_right_can_close = true;
           if (g_door_pos[i] >= 8.0f)
             g_right_can_open = true;
-          if (g_right_door_closed)
+        }
+        else
+        {
+          // obj_door_vent: the end positions unlock the other button.
+          if (g_door_target[i] > 0.0f && g_door_pos[i] >= 8.0f)
           {
-            g_chica.goingback = g_chica.room == 5;
-            g_mangle.goingback = g_mangle.room == 5;
+            g_vent_can_open = true;
+            g_vent_can_close = false;
+          }
+          else if (g_door_target[i] <= 0.0f && g_door_pos[i] <= 0.0f)
+          {
+            g_vent_can_close = true;
+            g_vent_can_open = false;
           }
         }
-        else if (role == 9 && g_door_pos[i] >= 8.0f)
-          g_spring.goingback = g_spring.room == 6;  // obj_door_vent
         continue;
       }
       if (role == 14)
@@ -2431,7 +2698,7 @@ extern "C" void nx_gfx_frame(void)
         // Light buttons: left 0/1, right 2/3 (on = odd frame).
         const unsigned on_frame = role == 7 ? 1 : 3;
         const unsigned off_frame = role == 7 ? 0 : 2;
-        unsigned want = g_light[role - 7] ? on_frame : off_frame;
+        unsigned want = g_light_btn[role - 7] ? on_frame : off_frame;
         if (want >= g_instance_frames[i])
           want = 0;
         g_instance_frame_idx[i] = want;
@@ -2474,24 +2741,29 @@ extern "C" void nx_gfx_frame(void)
       g_instance_acc[i] = acc;
     }
 
-    // obj_power step: clamp poweruse, drain by the real table, count down.
-    if (g_poweruse > 4)
-      g_poweruse = 4;
-    if (g_poweruse < 0)
-      g_poweruse = 0;
-    static const float DRAIN[5] = {0.002f, 0.009f, 0.016f, 0.022f, 0.028f};
-    g_mypower -= DRAIN[g_poweruse];
-    if (g_mypower < 0.0f)
+    // obj_power step: only while the play room exists. obj_jumpscare and
+    // obj_powerout destroy it, so the power stops there.
+    if (g_state == ST_PLAY)
     {
-      if (g_powercounter > 0)
+      if (g_poweruse > 4)
+        g_poweruse = 4;
+      if (g_poweruse < 0)
+        g_poweruse = 0;
+      static const float DRAIN[5] = {0.002f, 0.009f, 0.016f, 0.022f, 0.028f};
+      g_mypower -= DRAIN[g_poweruse];
+      if (g_mypower < 0.0f)
       {
-        --g_powercounter;
-        nx_logf("gfx: power %d", g_powercounter);
+        if (g_powercounter > 0)
+        {
+          --g_powercounter;
+          nx_logf("gfx: power %d", g_powercounter);
+        }
+        g_mypower = 1.0f;
       }
-      g_mypower = 1.0f;
     }
 
-    // obj_controller alarm[0] = 1900 steps, then hours += 1.
+    // obj_controller alarm[0] = 1900 steps, then hours += 1. The alarm runs
+    // six times; the sixth one starts 6 AM.
     if (++g_alarm >= 1900)
     {
       g_alarm = 0;
@@ -2500,22 +2772,23 @@ extern "C" void nx_gfx_frame(void)
         ++g_hours;
         nx_logf("gfx: hour %d", g_hours);
       }
-    }
-
-    // obj_controller: if hours = 5, create obj_6am.
-    if (g_hours == 5 && g_state == ST_PLAY)
-    {
-      g_state = ST_SIXAM;
-      g_state_timer = 0;
-      g_6am_frame = 0;
-      g_6am_alpha = 0.0f;
-      g_mon.up = false;  // obj_6am deactivates every other object
-      g_mon.foreground = false;
-      g_mon.pull = false;
-      // obj_6am Create: stop_all, play snd_6am, fade in from black.
-      nx_snd_stop_all();
-      nx_snd_play("snd_6am");
-      nx_log("gfx: 6am");
+      else if (g_hours == 5 && (g_state == ST_PLAY || g_state == ST_POWEROUT))
+      {
+        // obj_controller alarm[0]: if hours = 5, instance_create obj_6am;
+        // hours += 1.
+        g_hours = 6;
+        g_state = ST_SIXAM;
+        g_state_timer = 0;
+        g_6am_frame = 0;
+        g_6am_alpha = 0.0f;
+        g_mon.up = false;  // obj_6am deactivates every other object
+        g_mon.foreground = false;
+        g_mon.pull = false;
+        // obj_6am Create: stop_all, play snd_6am, fade in from black.
+        nx_snd_stop_all();
+        nx_snd_play("snd_6am");
+        nx_log("gfx: 6am");
+      }
     }
 
     // obj_power: mypowercounter < 1 creates obj_powerout.
@@ -2539,8 +2812,8 @@ extern "C" void nx_gfx_frame(void)
         g_mon.image_index = 10.2f;
       }
       for (unsigned i = 0; i < g_instance_count; ++i)
-        if (g_role[i] == 1 || g_role[i] == 2 || g_role[i] == 9)
-          g_door_target[i] = 0.0f;
+        if (g_role[i] == 1 || g_role[i] == 2)
+          g_door_target[i] = 0.0f;  // obj_powerout affects obj_doors only
       nx_log("gfx: power out");
     }
 
@@ -2555,25 +2828,29 @@ extern "C" void nx_gfx_frame(void)
       if (g_state_timer == 700)
       {
         g_powerout_frame = 1;
-        g_flicker = 0;
-        // obj_powerout alarm[0]: the music box girl laughs.
+        // obj_powerout alarm[0]: image 1 for 10+random(10) steps.
+        g_flicker = 10 + (rand() % 10);
+        // the music box girl laughs.
         if (!nx_snd_playing("snd_menumusic"))
           nx_snd_play("snd_menumusic");
       }
       else if (g_state_timer > 700 && g_state_timer < 900)
       {
-        if (++g_flicker >= 8)
+        // alarm[1]: image 0 for 5 steps, then alarm[0] again.
+        if (g_flicker && --g_flicker == 0)
         {
-          g_flicker = 0;
           g_powerout_frame = g_powerout_frame ? 0 : 1;
+          g_flicker = g_powerout_frame ? 10 + (rand() % 10) : 5;
         }
       }
       else if (g_state_timer == 900)
       {
         g_powerout_frame = 2;
+        // obj_powerout alarm[2]: alarm[3] = 200+random(200).
+        g_powerout_scare_at = 900 + 200 + (rand() % 200);
         nx_snd_stop("snd_toreadormarch");
       }
-      else if (g_state_timer > 1150)
+      else if (g_state_timer >= g_powerout_scare_at)
       {
         // obj_powerout alarm[3]: instance_create(..., obj_jumpscare) with
         // spr_jumpscare_freddy. Its Create stops the sounds and plays the
@@ -2591,8 +2868,40 @@ extern "C" void nx_gfx_frame(void)
         g_jump_frame = (g_state_timer / 2) % g_scare_frames;
       else
         g_jump_frame = 0;
-#if FNIA_AUTO_TEST == 6 || FNIA_AUTO_TEST == 9 || FNIA_AUTO_TEST == 13 || FNIA_AUTO_TEST == 16
-      g_jump_frame = FNIA_AUTO_TEST == 6 ? 8 : 4;  // test: hold a jumpscare frame
+      if (!g_jump_static)
+      {
+        // obj_jumpscare Step: a starts at 3 (the Create sees the object's own
+        // empty sprite before the caller sets the scare sprite). Each time
+        // the animation passes the sprite's last frame, a goes down. At a < 1
+        // the sprite becomes the interrupted static.
+        const float index = g_state_timer * 0.5f;
+        bool past = false;
+        if (g_scare_role == 20)
+          past = index > 13.2f;
+        else if (g_scare_role == 19)
+          past = index > 10.2f;
+        else if (g_scare_role == 21)
+          past = index > 9.2f;
+        else if (g_scare_role == R_SCARE_MANGLE)
+          past = index > 8.2f;
+        else if (g_scare_role == R_SCARE_GOLDEN)
+          past = index > 28.2f;
+        else if (g_scare_role == R_SCARE_SPRING)
+          past = index > 59.2f;
+        if (past && g_jump_a)
+          --g_jump_a;
+        if (g_jump_a < 1 || (g_scare_role == 17 && index > 10.2f))
+        {
+          g_jump_static = true;
+          g_intr_frame = 0;
+          nx_snd_stop("snd_scream");
+          nx_log("gfx: jumpscare static");
+        }
+      }
+      else if (g_state_timer % 2 == 0)
+        g_intr_frame = (g_intr_frame + 1) % 6;
+#if FNIA_AUTO_TEST == 6 || FNIA_AUTO_TEST == 9 || FNIA_AUTO_TEST == 13 || FNIA_AUTO_TEST == 16 || FNIA_AUTO_TEST == 35
+      g_jump_frame = FNIA_AUTO_TEST == 6 ? 8 : (FNIA_AUTO_TEST == 35 ? 0 : 4);  // test: hold a jumpscare frame
 #else
       if (g_state_timer >= 180)
       {
@@ -2624,9 +2933,10 @@ extern "C" void nx_gfx_frame(void)
     }
     else if (g_state == ST_SIXAM)
     {
-      // obj_6am alarm[0] = 6: myimg += 1 up to 10.
+      // obj_6am Create sets alarm[0] = 160, so the first clock frame step
+      // comes at step 160. After that the alarm is 6.
       ++g_state_timer;
-      if (g_state_timer % 6 == 0 && g_6am_frame < 10)
+      if (g_state_timer >= 160 && (g_state_timer - 160) % 6 == 0 && g_6am_frame < 10)
         ++g_6am_frame;
       // obj_6am Step: alpha += 0.02, the black screen fades in.
       g_6am_alpha += 0.02f;
@@ -2708,8 +3018,9 @@ extern "C" void nx_gfx_frame(void)
     }
 #endif
 
-    if (g_mon.up)
-      step_camera();
+    // The camera timers run with the monitor down too, so step_camera is
+    // always called; it handles the monitor state itself.
+    step_camera();
     if (g_state == ST_PLAY)
     {
       step_bonnie();
@@ -2836,9 +3147,8 @@ extern "C" void nx_gfx_frame(void)
       k = 64;
     g_queue.submitCommands(g_fade_lists[k]);
   }
-  // obj_camera Draw: the area image, then the monitor frame, the map, the
-  // camera buttons and finally the glitch. (The 0.2 static layer is skipped:
-  // the port has no blending.)
+  // obj_camera Draw: the area image, the 0.2 static layer, then the monitor
+  // frame, the map, the camera buttons and finally the glitch.
   if (g_mon.up && g_mon.foreground)
   {
     const unsigned area = static_cast<unsigned>(g_mon.area);
@@ -2863,6 +3173,9 @@ extern "C" void nx_gfx_frame(void)
         g_queue.submitCommands(g_foxyrun_lists[f]);
       }
     }
+    // draw_sprite_ext(spr_interrupted, interruptedimg, ..., alpha 0.2)
+    if (g_camera_static_lists[g_mon.interrupted % 6])
+      g_queue.submitCommands(g_camera_static_lists[g_mon.interrupted % 6]);
     for (unsigned i = 0; i < g_instance_count; ++i)
     {
       const unsigned role = g_role[i];
@@ -2891,31 +3204,39 @@ extern "C" void nx_gfx_frame(void)
     const unsigned role = g_role[i];
     if (role == 14)
       continue;  // room overlay, drawn in the world pass
-    if (role >= 22)
+    if (role >= 22 && role != R_MUTE &&
+        !(role >= R_SCARE_MANGLE && role <= R_SCARE_SPRING))
       continue;  // camera art, drawn above
     if ((role == 15 || role == 16) && g_state != ST_SIXAM)
       continue;
-    if (role == 17 && (g_state != ST_JUMPSCARE || g_scare_role != 17))
+    if (role == 17 && (g_state != ST_JUMPSCARE || g_scare_role != 17 || g_jump_static))
       continue;
-    if (role == 19 && (g_state != ST_JUMPSCARE || g_scare_role != 19))
+    if (role == 19 && (g_state != ST_JUMPSCARE || g_scare_role != 19 || g_jump_static))
       continue;
-    if (role == 20 && (g_state != ST_JUMPSCARE || g_scare_role != 20))
+    if (role == 20 && (g_state != ST_JUMPSCARE || g_scare_role != 20 || g_jump_static))
       continue;
-    if (role == 21 && (g_state != ST_JUMPSCARE || g_scare_role != 21))
+    if (role == 21 && (g_state != ST_JUMPSCARE || g_scare_role != 21 || g_jump_static))
       continue;
-    if (role == R_SCARE_MANGLE && (g_state != ST_JUMPSCARE || g_scare_role != R_SCARE_MANGLE))
+    if (role == R_SCARE_MANGLE &&
+        (g_state != ST_JUMPSCARE || g_scare_role != R_SCARE_MANGLE || g_jump_static))
       continue;
-    if (role == R_SCARE_GOLDEN && (g_state != ST_JUMPSCARE || g_scare_role != R_SCARE_GOLDEN))
+    if (role == R_SCARE_GOLDEN &&
+        (g_state != ST_JUMPSCARE || g_scare_role != R_SCARE_GOLDEN || g_jump_static))
       continue;
-    if (role == R_SCARE_SPRING && (g_state != ST_JUMPSCARE || g_scare_role != R_SCARE_SPRING))
+    if (role == R_SCARE_SPRING &&
+        (g_state != ST_JUMPSCARE || g_scare_role != R_SCARE_SPRING || g_jump_static))
       continue;
-    if (role == 18 && g_state != ST_INTERRUPTED)
+    if (role == 18 &&
+        !(g_state == ST_INTERRUPTED || (g_state == ST_JUMPSCARE && g_jump_static)))
       continue;
     if ((role == 11 || role == 12 || role == 13) && g_state != ST_PLAY)
       continue;
+    if (role == R_MUTE &&
+        (g_state != ST_PLAY || g_mon.up || g_mute_timer >= 1500))
+      continue;
     if (!(role == 11 || role == 12 || role == 13 || role == 15 || role == 16 || role == 17 || role == 18 ||
           role == 19 || role == 20 || role == 21 || role == R_SCARE_MANGLE ||
-          role == R_SCARE_GOLDEN || role == R_SCARE_SPRING))
+          role == R_SCARE_GOLDEN || role == R_SCARE_SPRING || role == R_MUTE))
       continue;
     g_queue.submitCommands(g_instance_lists[i][g_instance_frame_idx[i]]);
   }

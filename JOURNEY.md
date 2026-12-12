@@ -77,6 +77,13 @@ sprites) answer a touch within 16 px and play snd_freddybeepposter. The release
 now takes the exe's 32x32 Freddy icon, scales it to 256x256 and embeds it in
 the NRO with elf2nro --icon.
 
+The last sound feature is in. `obj_mutecallbutton` draws
+`spr_mutecallbutton` at view + (16,16), 175x50, and its `alarm[0] = 1500`
+removes it after 50 s. A right click in the original stops the five phone
+calls. The port adds the sprite as pack role 97, and a touch on the icon stops
+the calls and removes the icon. The icon draws in the office only while the
+monitor is down, so it does not cover the camera.
+
 The game over room has two paths in the original. `obj_skipgameover` (the
 CONTINUE button) runs `action_restart_game`, so it restarts the game at the
 controls screen. `obj_gameoverfadetomenu` waits 600 steps and goes to the menu
