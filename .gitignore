@@ -11,6 +11,7 @@
 *.wav
 *.mp3
 *.png
+!banner.png
 *.bmp
 
 # Local dumps and work area
