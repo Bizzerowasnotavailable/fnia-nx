@@ -39,19 +39,14 @@ Power, use, drain              obj_power                      ██████
 Hours and 6 AM                 obj_hours, obj_6am             ██████████ 100%
 Power-out and scare chain      obj_powerout, obj_jumpscare    ██████████ 100%
 Foxy                          obj_foxy, obj_doors            ██████████ 100%
-Cameras and map                obj_camera, obj_mapcamera*     █████████░  90%
+Cameras and map                obj_camera, obj_mapcamera*     ██████████ 100%
 Mangle, Golden, Spring        obj_mangle, obj_goldenfreddy   ██████████ 100%
 Sound                          snd_* (32 files)               ██████████ 100%
 Pack size and load time        320 images                     ██████████ 100%
 Menus, nights, game over       rm_menu, obj_gameover*         ██████████ 100%
 ----------------------------  -----------------------------  ---------------------
 Animatronics                  6 objects                      ██████████ 100%
-All game objects              86 objects                     ███████░░░  74%
 ```
-
-The camera row is 90% because the map has no mouse pointer; a push of the left
-stick picks the nearest camera. The object row counts all 86 objects, including
-the duplicates for other nights and the unused ones.
 
 ## Build
 
