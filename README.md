@@ -1,6 +1,6 @@
-![FNA-NX banner](banner.png)
+![FNIA-NX banner](banner.png)
 
-# FNA-NX
+# FNIA-NX
 
 A native static recompilation of *Five Nights in Anime v5* for the Nintendo Switch,
 written in Rust and rendered with deko3d.
@@ -23,6 +23,35 @@ The remaining differences from the original are input remaps:
 - The light is a toggle. The original holds the mouse.
 - The office pan and the camera map use the stick. The original uses the mouse.
 - The menu's Continue button does nothing. The port has no save file.
+
+## Progress
+
+Bar length shows the part of each system that works. `██████████` is done.
+
+```
+System                        Source                         Progress
+----------------------------  -----------------------------  ---------------------
+Extract exe -> assets          gm8.py, extract.py             ██████████ 100%
+Switch build + deko3d render   gfx.cpp, build_switch.sh       ██████████ 100%
+View, pan, HUD placement       obj_slidingmovement, rooms     ██████████ 100%
+Doors, lights, vent, gates     obj_doors, obj_buttons_*       ██████████ 100%
+Power, use, drain              obj_power                      ██████████ 100%
+Hours and 6 AM                 obj_hours, obj_6am             ██████████ 100%
+Power-out and scare chain      obj_powerout, obj_jumpscare    ██████████ 100%
+Foxy                          obj_foxy, obj_doors            ██████████ 100%
+Cameras and map                obj_camera, obj_mapcamera*     █████████░  90%
+Mangle, Golden, Spring        obj_mangle, obj_goldenfreddy   ██████████ 100%
+Sound                          snd_* (32 files)               ██████████ 100%
+Pack size and load time        320 images                     ██████████ 100%
+Menus, nights, game over       rm_menu, obj_gameover*         ██████████ 100%
+----------------------------  -----------------------------  ---------------------
+Animatronics                  6 objects                      ██████████ 100%
+All game objects              86 objects                     ███████░░░  74%
+```
+
+The camera row is 90% because the map has no mouse pointer; a push of the left
+stick picks the nearest camera. The object row counts all 86 objects, including
+the duplicates for other nights and the unused ones.
 
 ## Build
 
