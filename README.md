@@ -75,21 +75,28 @@ build/release/sd/switch/fnia_nx/snd.bin  -> sdmc:/switch/fnia_nx/snd.bin
 
 The NRO goes in `switch/`. Both pack files go in `switch/fnia_nx/`, next to
 each other. If `pack.bin` is missing, the game shows an error. If `snd.bin` is
-missing, the game runs without sound. The game writes its log to
-`sdmc:/switch/fnia_nx/log.txt`. No other files are needed on the SD card.
+missing, the game runs without sound. When logging is on, the game writes its
+log to `sdmc:/switch/fnia_nx/log.txt`. No other files are needed to play.
 
 The extracted data goes to `build/extracted` and is reused on the next run. To
 reuse an existing extraction, set `FNIA_EXTRACT=path/to/extracted`.
 
 ## Controls
 
-Office: `A` opens or closes the door on the side in view, `B` toggles the light,
-`X` opens or closes the vent, `L` brings the monitor up or down, `+` quits. A
-button works only while it is on screen. The right stick pans the view; the left
-stick also pans. On the monitor, the left stick picks the nearest camera.
+A button works only while it is on screen in the office.
 
-Screens: `A` moves on. In the menu, the D-pad picks NIGHT 1 to NIGHT 5 and `A`
-starts the night. Touch works on the menu and on the mute icon.
+| Control | Action |
+| --- | --- |
+| `A` | Office: opens or closes the door on the side in view. Screens: moves on. Menu: starts the chosen night. |
+| `B` | Office: toggles the light on the side in view. |
+| `X` | Office: opens or closes the vent door. |
+| `L` | Office: brings the monitor up or down. |
+| `R3` | Office: stops the phone call and hides the mute icon. |
+| Right stick | Office: pans the view. |
+| Left stick | Office: pans the view. On the monitor: picks the nearest camera. |
+| D-pad Up / Down | Menu: picks NIGHT 1 to NIGHT 5. |
+| Touch | Menu: starts a night. Office: presses a poster nose or the mute icon. |
+| `+` | Quits the game. |
 
 ## Tests
 
@@ -99,9 +106,21 @@ starts the night. Touch works on the menu and on the mute icon.
 FNIA_SD="$APPDATA/eden/sdmc" FNIA_EDEN="/path/to/eden.exe" bash scripts/test_all.sh
 ```
 
-The game writes each step to `sdmc:/switch/fnia_nx/log.txt`. Error codes 1 to 13
-mean the deko3d setup failed. Codes 20 to 25 mean the pack file is missing or
-bad.
+The test builds always write the log to `sdmc:/switch/fnia_nx/log.txt`. Error
+codes 1 to 13 mean the deko3d setup failed. Codes 20 to 25 mean the pack file is
+missing or bad.
+
+## Logging
+
+By default the game writes no log file. To turn logging on, create
+`sdmc:/switch/fnia_nx/config.txt` with this line:
+
+```
+log=1
+```
+
+Set `log=0` or delete the file to turn logging off. The automatic test builds
+always log.
 
 ## Docs
 

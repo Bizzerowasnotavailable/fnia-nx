@@ -13,10 +13,48 @@ static PadState g_pad;
 static int g_pad_ready = 0;
 
 #define LOG_PATH "sdmc:/switch/fnia_nx/log.txt"
+#define CONFIG_PATH "sdmc:/switch/fnia_nx/config.txt"
+
+// The log is off by default. A config file turns it on for a normal build.
+static int g_log_enabled = 0;
+
+static int config_log_enabled(void)
+{
+  FILE *f = fopen(CONFIG_PATH, "r");
+  if (!f)
+    return 0;
+  char line[128];
+  int on = 0;
+  while (fgets(line, sizeof line, f))
+  {
+    const char *p = line;
+    while (*p == ' ' || *p == '\t')
+      ++p;
+    if (strncmp(p, "log", 3) != 0)
+      continue;
+    p += 3;
+    while (*p == ' ' || *p == '\t')
+      ++p;
+    if (*p == '=')
+      ++p;
+    while (*p == ' ' || *p == '\t')
+      ++p;
+    on = (*p == '1' || *p == 't' || *p == 'T' || *p == 'y' || *p == 'Y');
+  }
+  fclose(f);
+  return on;
+}
 
 // Start a fresh log for this run.
 void nx_log_reset(void)
 {
+#if defined(FNIA_AUTO_TEST) && FNIA_AUTO_TEST != 0
+  g_log_enabled = 1;  // the automatic tests read the log
+#else
+  g_log_enabled = config_log_enabled();
+#endif
+  if (!g_log_enabled)
+    return;
   mkdir("sdmc:/switch/fnia_nx", 0777);
   FILE *f = fopen(LOG_PATH, "w");
   if (!f)
@@ -29,6 +67,8 @@ void nx_log_reset(void)
 // hang is on the card.
 void nx_log(const char *msg)
 {
+  if (!g_log_enabled)
+    return;
   static int dir_checked = 0;
   if (!dir_checked)
   {

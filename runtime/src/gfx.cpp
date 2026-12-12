@@ -316,6 +316,19 @@ namespace
   unsigned g_nose_count = 0;
   unsigned g_mute_timer = 0;  // obj_mutecallbutton alarm[0] = 1500 steps
 
+  // obj_mutecallbutton: a right click (R3 here) or a touch on the icon stops
+  // the five phone calls.
+  void mute_phone_calls()
+  {
+    static const char* CALLS[5] = {"snd_phonecall1", "snd_phonecall2",
+                                   "snd_phonecall3", "snd_phonecall4",
+                                   "snd_phonecall5"};
+    for (const char* call : CALLS)
+      nx_snd_stop(call);
+    g_mute_timer = 1500;
+    nx_log("gfx: call muted");
+  }
+
   // obj_bonnie2 Create (night 1 Bonnie; obj_bonnie is never in a room).
   void bonnie_create()
   {
@@ -2424,15 +2437,7 @@ extern "C" void nx_gfx_frame(void)
           const float hy = (ty - g_off_y) / g_scale;
           if (g_mute_timer < 1500 && hx >= 16.0f && hx < 16.0f + 175.0f &&
               hy >= 16.0f && hy < 16.0f + 50.0f)
-          {
-            static const char* CALLS[5] = {"snd_phonecall1", "snd_phonecall2",
-                                           "snd_phonecall3", "snd_phonecall4",
-                                           "snd_phonecall5"};
-            for (const char* call : CALLS)
-              nx_snd_stop(call);
-            g_mute_timer = 1500;
-            nx_log("gfx: call muted");
-          }
+            mute_phone_calls();
           const float vx = (tx - g_off_x) / g_scale + g_cam;
           const float vy = (ty - g_off_y) / g_scale;
           for (unsigned n = 0; n < g_nose_count; ++n)
@@ -2445,6 +2450,10 @@ extern "C" void nx_gfx_frame(void)
         }
       }
     }
+    // R3 mutes the phone call, like the original's right click.
+    if (buttons_live && (keys & HidNpadButton_StickR) && g_state == ST_PLAY &&
+        !g_mon.up && g_mute_timer < 1500)
+      mute_phone_calls();
     // A is the door button on the side in view; X is the vent button.
     int door_side = -1;
     if (buttons_live && (keys & HidNpadButton_A))
