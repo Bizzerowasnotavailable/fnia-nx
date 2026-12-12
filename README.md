@@ -65,9 +65,21 @@ build/release/sd/switch/fnia_nx/pack.bin
 build/release/sd/switch/fnia_nx/snd.bin
 ```
 
-Copy the `switch` folder to the root of the SD card. The extracted data goes to
-`build/extracted` and is reused on the next run. To reuse an existing
-extraction, set `FNIA_EXTRACT=path/to/extracted`.
+The NRO needs the two data files on the SD card. Copy them to these paths:
+
+```
+build/release/sd/switch/fnia_nx.nro      -> sdmc:/switch/fnia_nx.nro
+build/release/sd/switch/fnia_nx/pack.bin -> sdmc:/switch/fnia_nx/pack.bin
+build/release/sd/switch/fnia_nx/snd.bin  -> sdmc:/switch/fnia_nx/snd.bin
+```
+
+The NRO goes in `switch/`. Both pack files go in `switch/fnia_nx/`, next to
+each other. If `pack.bin` is missing, the game shows an error. If `snd.bin` is
+missing, the game runs without sound. The game writes its log to
+`sdmc:/switch/fnia_nx/log.txt`. No other files are needed on the SD card.
+
+The extracted data goes to `build/extracted` and is reused on the next run. To
+reuse an existing extraction, set `FNIA_EXTRACT=path/to/extracted`.
 
 ## Controls
 
